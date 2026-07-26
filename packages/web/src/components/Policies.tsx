@@ -175,7 +175,7 @@ export function Policies() {
                     </select>
                   </div>
                   <div style={{ flex: 1 }}>
-                    <TextInput label="Threshold Value" value={newPolicyAmount} onChange={setNewPolicyAmount} isRequired type="number" />
+                    <TextInput label="Threshold Value" value={newPolicyAmount} onChange={setNewPolicyAmount} isRequired />
                   </div>
                 </HStack>
                 <HStack gap={4}>
