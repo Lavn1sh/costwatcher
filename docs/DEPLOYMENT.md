@@ -17,7 +17,15 @@ Before deploying, you must provide the following environment variables. In Docke
 | `JWT_ACCESS_EXPIRY` | How long access tokens last | `15m` |
 | `JWT_REFRESH_EXPIRY` | How long refresh tokens last | `7d` |
 | `PORT` | The port the server listens on | `3000` |
-
+| `SLACK_WEBHOOK_URL` | Webhook URL for Slack alerts | `https://hooks.slack.com/services/...` |
+| `SMTP_HOST` | SMTP server for email alerts (e.g. SendGrid, Mailgun) | `smtp.sendgrid.net` |
+| `SMTP_PORT` | SMTP port (usually 587 or 465) | `587` |
+| `SMTP_USER` | SMTP username | `apikey` |
+| `SMTP_PASS` | SMTP password | `super-secret-smtp-password` |
+| `ALERT_FROM_EMAIL` | Sender email address for alerts | `alerts@costwatcher.yourdomain.com` |
+| `ANOMALY_CHECK_INTERVAL_MIN`| How often the anomaly cron job runs | `15` |
+| `ANOMALY_THRESHOLD` | Sensitivity multiplier for spike detection | `2.0` |
+| `ANOMALY_MIN_SAMPLES` | Minimum daily data points needed before detecting anomalies | `7` |
 ---
 
 ## Deployment Option 1: Docker Compose (Self-Hosted)
