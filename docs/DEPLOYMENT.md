@@ -1,0 +1,51 @@
+# CostWatcher Deployment Guide
+
+CostWatcher is designed to be easily deployed on any infrastructure that supports Docker. The application is a unified monorepo where the frontend (React) is statically compiled and served by the Express backend in production.
+
+## Environment Variables
+
+Before deploying, you must provide the following environment variables. In Docker, these are passed directly to the container.
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `NODE_ENV` | Must be `production` | `production` |
+| `DATABASE_URL` | PostgreSQL connection string | `postgres://user:pass@host:5432/db` |
+| `DATABASE_POOL_SIZE` | Max number of DB connections | `10` |
+| `REDIS_URL` | Redis connection string | `redis://user:pass@host:6379` |
+| `FRONTEND_URL` | The public URL of your instance (used for CORS) | `https://costwatcher.yourdomain.com` |
+| `JWT_SECRET` | A secure, random string for signing session tokens | `super-secret-random-string-here` |
+| `JWT_ACCESS_EXPIRY` | How long access tokens last | `15m` |
+| `JWT_REFRESH_EXPIRY` | How long refresh tokens last | `7d` |
+| `PORT` | The port the server listens on | `3000` |
+
+---
+
+## Deployment Option 1: Docker Compose (Self-Hosted)
+
+If you are running on your own VPS (DigitalOcean, Hetzner, AWS EC2), you can use the provided `docker-compose.prod.yml` to spin up the entire stack (Postgres, Redis, and CostWatcher) in one command.
+
+1. Clone the repository to your server.
+2. Create a `.env` file in the root directory and populate it using the variables above.
+3. Build and start the containers in detached mode:
+   ```bash
+   docker compose -f docker-compose.prod.yml up --build -d
+   ```
+4. Run the database migrations. You can execute this inside the running CostWatcher container:
+   ```bash
+   docker compose -f docker-compose.prod.yml exec app npm run db:migrate --workspace=@costwatcher/server
+   ```
+5. Your instance is now running on port 3000! Put it behind a reverse proxy like Nginx or Caddy with SSL.
+
+---
+
+## Deployment Option 2: Render.com (Managed Free Tier)
+
+For a managed, serverless approach, you can deploy CostWatcher to Render.com using external database providers like Supabase (Postgres) and Upstash (Redis).
+
+1. **Database:** Create a free PostgreSQL database on [Supabase.com](https://supabase.com). Copy the Connection URI.
+2. **Cache:** Create a free Redis database on [Upstash.com](https://upstash.com). Copy the Redis URL.
+3. **Application:** Create a new "Web Service" on [Render.com](https://render.com), point it to your GitHub repository, and select the **Docker** runtime.
+4. **Configuration:** Add all the required Environment Variables in the Render dashboard, pasting in your Supabase and Upstash URIs. Set `FRONTEND_URL` to the `onrender.com` domain they give you.
+5. **Migrations:** Once deployed, go to the Render "Shell" tab and run `npm run db:migrate --workspace=@costwatcher/server` to create your database tables.
+
+Your API proxy will now be available globally!

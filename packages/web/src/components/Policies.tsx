@@ -1,0 +1,259 @@
+import { useState, useEffect } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { Card } from '@astryxdesign/core/Card';
+import { Button } from '@astryxdesign/core/Button';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import { VStack, HStack } from '@astryxdesign/core/Layout';
+import { Text, Heading } from '@astryxdesign/core/Text';
+import { Icon } from '@astryxdesign/core/Icon';
+import { TrashIcon, BellAlertIcon, PlusIcon } from '@heroicons/react/24/outline';
+
+export function Policies() {
+  const { token, user } = useAuth();
+  const [policies, setPolicies] = useState<any[]>([]);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // New Channel State
+  const [newChannelName, setNewChannelName] = useState('');
+  const [newChannelType, setNewChannelType] = useState('slack');
+  const [newChannelConfig, setNewChannelConfig] = useState('');
+
+  // New Policy State
+  const [newPolicyName, setNewPolicyName] = useState('');
+  const [newPolicyCondition, setNewPolicyCondition] = useState('daily_spend_exceeds');
+  const [newPolicyAmount, setNewPolicyAmount] = useState('');
+  const [newPolicySeverity, setNewPolicySeverity] = useState('warning');
+  const [selectedChannel, setSelectedChannel] = useState('');
+
+  const fetchData = async () => {
+    try {
+      const [polRes, chanRes] = await Promise.all([
+        fetch('/api/v1/policies', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/v1/policies/channels', { headers: { Authorization: `Bearer ${token}` } })
+      ]);
+      const polData = await polRes.json();
+      const chanData = await chanRes.json();
+      if (polData.data) setPolicies(polData.data);
+      if (chanData.data) setChannels(chanData.data);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+  }, [token]);
+
+  const createChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      let configObj = {};
+      if (newChannelType === 'email') configObj = { email: newChannelConfig };
+      else configObj = { url: newChannelConfig };
+
+      await fetch('/api/v1/policies/channels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: newChannelName, type: newChannelType, config: configObj })
+      });
+      setNewChannelName('');
+      setNewChannelConfig('');
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const createPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      let conditionValue = {};
+      if (newPolicyCondition === 'daily_spend_exceeds') {
+        conditionValue = { amount: Number(newPolicyAmount) };
+      } else if (newPolicyCondition === 'budget_percentage_exceeds') {
+        conditionValue = { percentage: Number(newPolicyAmount) };
+      }
+
+      const body = {
+        name: newPolicyName,
+        condition_type: newPolicyCondition,
+        condition_value: conditionValue,
+        severity: newPolicySeverity,
+        channel_ids: selectedChannel ? [selectedChannel] : []
+      };
+
+      await fetch('/api/v1/policies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body)
+      });
+      setNewPolicyName('');
+      setNewPolicyAmount('');
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const deleteChannel = async (id: string) => {
+    if (!window.confirm('Delete this channel?')) return;
+    await fetch(`/api/v1/policies/channels/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    fetchData();
+  };
+
+  const deletePolicy = async (id: string) => {
+    if (!window.confirm('Delete this policy?')) return;
+    await fetch(`/api/v1/policies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    fetchData();
+  };
+
+  if (loading) return <Text type="body">Loading policies...</Text>;
+  
+  if (!['org_owner', 'org_admin', 'team_lead'].includes(user?.role || '')) {
+    return <Text type="body" color="secondary">You do not have permission to view this page.</Text>;
+  }
+
+  return (
+    <VStack gap={6} style={{ maxWidth: 1000, margin: '0 auto' }}>
+      <VStack gap={1}>
+        <Heading level={2}>Policies & Notifications</Heading>
+        <Text type="supporting" color="secondary">Define custom thresholds and route alerts to external channels.</Text>
+      </VStack>
+
+      <HStack gap={6} style={{ alignItems: 'flex-start' }}>
+        
+        {/* POLICIES SECTION */}
+        <VStack gap={4} style={{ flex: 2 }}>
+          <Card padding={5}>
+            <VStack gap={4}>
+              <Heading level={4}>Active Policies</Heading>
+              {policies.map(p => (
+                <Card key={p.id} style={{ padding: 16, border: '1px solid var(--color-border)' }}>
+                  <HStack hAlign="between" vAlign="center">
+                    <VStack gap={1}>
+                      <Text type="body" weight="semibold">{p.name}</Text>
+                      <Text type="supporting" color="secondary">
+                        {p.condition_type === 'daily_spend_exceeds' 
+                          ? `Alert if daily spend > $${p.condition_value.amount}` 
+                          : `Alert if budget utilization > ${p.condition_value.percentage}%`}
+                      </Text>
+                      <HStack gap={2} style={{ marginTop: 8 }}>
+                        <div style={{ backgroundColor: 'var(--color-surface-hover)', padding: '2px 6px', borderRadius: 4 }}>
+                          <Text type="supporting" weight="semibold">{p.severity.toUpperCase()}</Text>
+                        </div>
+                        {p.channels && p.channels.length > 0 && (
+                          <Text type="supporting" color="secondary">Routing to: {p.channels.map((c: any) => c.name).join(', ')}</Text>
+                        )}
+                      </HStack>
+                    </VStack>
+                    <Button variant="ghost" onClick={() => deletePolicy(p.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="Delete" />
+                  </HStack>
+                </Card>
+              ))}
+              {policies.length === 0 && <Text type="supporting" color="secondary">No active policies found.</Text>}
+            </VStack>
+          </Card>
+
+          <Card padding={5}>
+            <Heading level={4} style={{ marginBottom: 16 }}>Create New Policy</Heading>
+            <form onSubmit={createPolicy}>
+              <VStack gap={4}>
+                <TextInput label="Policy Name" value={newPolicyName} onChange={setNewPolicyName} isRequired placeholder="e.g. Daily Spend Anomaly" />
+                <HStack gap={4}>
+                  <div style={{ flex: 1 }}>
+                    <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Condition</Text>
+                    <select 
+                      value={newPolicyCondition}
+                      onChange={(e: any) => setNewPolicyCondition(e.target.value)}
+                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                    >
+                      <option value="daily_spend_exceeds">Daily Spend Exceeds ($)</option>
+                      <option value="budget_percentage_exceeds">Budget Usage Exceeds (%)</option>
+                    </select>
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <TextInput label="Threshold Value" value={newPolicyAmount} onChange={setNewPolicyAmount} isRequired type="number" />
+                  </div>
+                </HStack>
+                <HStack gap={4}>
+                  <div style={{ flex: 1 }}>
+                    <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Severity</Text>
+                    <select 
+                      value={newPolicySeverity}
+                      onChange={(e: any) => setNewPolicySeverity(e.target.value)}
+                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                    >
+                      <option value="info">Info</option>
+                      <option value="warning">Warning</option>
+                      <option value="critical">Critical</option>
+                    </select>
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Notification Channel</Text>
+                    <select 
+                      value={selectedChannel}
+                      onChange={(e: any) => setSelectedChannel(e.target.value)}
+                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                    >
+                      <option value="">(None)</option>
+                      {channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </div>
+                </HStack>
+                <Button type="submit" variant="primary" label="Create Policy" icon={<Icon icon={PlusIcon} />} style={{ alignSelf: 'flex-start' }} />
+              </VStack>
+            </form>
+          </Card>
+        </VStack>
+
+        {/* CHANNELS SECTION */}
+        <VStack gap={4} style={{ flex: 1 }}>
+          <Card padding={5}>
+            <VStack gap={4}>
+              <Heading level={4}>Notification Channels</Heading>
+              {channels.map(c => (
+                <HStack key={c.id} hAlign="between" vAlign="center" style={{ padding: 12, border: '1px solid var(--color-border)', borderRadius: 6 }}>
+                  <VStack gap={1}>
+                    <HStack gap={2} vAlign="center">
+                      <Icon icon={BellAlertIcon} size="sm" color="secondary" />
+                      <Text type="body" weight="semibold">{c.name}</Text>
+                    </HStack>
+                    <Text type="supporting" color="secondary" style={{textTransform: 'uppercase'}}>{c.type}</Text>
+                  </VStack>
+                  <Button variant="ghost" onClick={() => deleteChannel(c.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="" />
+                </HStack>
+              ))}
+              {channels.length === 0 && <Text type="supporting" color="secondary">No channels configured.</Text>}
+            </VStack>
+          </Card>
+
+          <Card padding={5}>
+            <Heading level={4} style={{ marginBottom: 16 }}>Add Channel</Heading>
+            <form onSubmit={createChannel}>
+              <VStack gap={3}>
+                <TextInput label="Channel Name" value={newChannelName} onChange={setNewChannelName} isRequired />
+                <div style={{ width: '100%' }}>
+                  <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Channel Type</Text>
+                  <select 
+                    value={newChannelType}
+                    onChange={(e: any) => setNewChannelType(e.target.value)}
+                    style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                  >
+                    <option value="slack">Slack Webhook</option>
+                    <option value="webhook">Generic HTTP Webhook</option>
+                    <option value="email">Email</option>
+                  </select>
+                </div>
+                <TextInput label={newChannelType === 'email' ? 'Email Address' : 'Webhook URL'} value={newChannelConfig} onChange={setNewChannelConfig} isRequired />
+                <Button type="submit" variant="secondary" label="Add Channel" />
+              </VStack>
+            </form>
+          </Card>
+        </VStack>
+      </HStack>
+    </VStack>
+  );
+}

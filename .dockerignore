@@ -1,0 +1,12 @@
+node_modules
+packages/*/node_modules
+packages/*/dist
+.env
+.env.*
+.git
+.gitignore
+.dockerignore
+docs/
+planning/
+README.md
+docker-compose.*
