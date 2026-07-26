@@ -62,10 +62,10 @@ dashboardRoutes.get('/top-users', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
     let query = `
-      SELECT end_user_id, t.name as team_name, COALESCE(SUM(d.total_cost), 0) as cost, SUM(d.request_count) as requests
-      FROM daily_user_cost d
+      SELECT d.tag_value as end_user_id, t.name as team_name, COALESCE(SUM(d.total_cost), 0) as cost, SUM(d.request_count) as requests
+      FROM daily_tag_cost d
       JOIN teams t ON d.team_id = t.id
-      WHERE t.org_id = $1 AND d.date >= (now() - interval '30 days')
+      WHERE t.org_id = $1 AND d.tag_key = 'user' AND d.date >= (now() - interval '30 days')
     `;
     
     if (req.user!.role !== 'org_admin' && req.user!.role !== 'org_owner' && req.user!.teamId) {

@@ -111,25 +111,8 @@ export class IngestionService {
         totalCost, metadata.inputTokens, metadata.outputTokens, cacheHitCount
       ]);
 
-      // 4. Update User Rollup (if endUserId provided)
       if (endUserId) {
-        await client.query(`
-          INSERT INTO daily_user_cost (
-            org_id, team_id, end_user_id, date, 
-            total_cost, total_input_units, total_output_units, request_count
-          )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, 1)
-          ON CONFLICT (team_id, end_user_id, date)
-          DO UPDATE SET
-            total_cost = daily_user_cost.total_cost + EXCLUDED.total_cost,
-            total_input_units = daily_user_cost.total_input_units + EXCLUDED.total_input_units,
-            total_output_units = daily_user_cost.total_output_units + EXCLUDED.total_output_units,
-            request_count = daily_user_cost.request_count + 1,
-            updated_at = now()
-        `, [
-          resolvedKey.org_id, resolvedKey.team_id, endUserId, date,
-          totalCost, metadata.inputTokens, metadata.outputTokens
-        ]);
+        tags['user'] = endUserId;
       }
 
       // 5. Update Tag Rollup
