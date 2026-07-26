@@ -6,6 +6,10 @@ Stop flying blind with your AI API costs. CostWatcher sits between your applicat
 
 ---
 
+## 🖼️ Dashboard
+<img width="1857" height="938" alt="costwatcher-dashboard" src="https://github.com/user-attachments/assets/2431603c-804a-4062-9231-43f825ccc605" />
+
+
 ## 🏗️ Architecture
 
 ```mermaid
