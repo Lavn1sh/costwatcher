@@ -387,7 +387,7 @@ function DashboardApp() {
 
             <HStack gap={6} hAlign="between" style={{ minHeight: 300, alignItems: 'stretch' }}>
             <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-              <Heading level={6} style={{ marginBottom: 16 }}>Team Breakdown</Heading>
+              <Heading level={4} style={{ marginBottom: 16 }}>Team Breakdown</Heading>
               {providerSplitData.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                   <Text type="supporting" color="secondary">No Data</Text>
@@ -415,13 +415,13 @@ function DashboardApp() {
             </Card>
 
             <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-              <Heading level={6} style={{ marginBottom: 16 }}>Top Users</Heading>
+              <Heading level={4} style={{ marginBottom: 16 }}>Top Users</Heading>
               {topUsersData.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                   <Text type="supporting" color="secondary">No User Data</Text>
                 </div>
               ) : (
-                <VStack gap={4} style={{ flex: 1, overflowY: 'auto' }}>
+                <VStack gap={4} style={{ flex: 1, overflowY: 'auto', maxHeight: 350, paddingRight: 8 }}>
                   {topUsersData.map(u => (
                     <HStack key={u.end_user_id} hAlign="between" vAlign="center" style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 8 }}>
                       <VStack gap={1}>
@@ -475,7 +475,7 @@ function DashboardApp() {
         )}
 
         {activeNav === 'Alerts' && (
-          <VStack gap={4}>
+          <VStack gap={4} style={{ maxWidth: 800 }}>
             {alertsData.length === 0 ? (
               <Card style={{ padding: 60, textAlign: 'center' }}>
                 <Text type="body" color="secondary">No alerts found.</Text>

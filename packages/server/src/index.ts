@@ -71,12 +71,14 @@ const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
   store: createLimiterStore('rl:global:'),
+  validate: { ip: false, xForwardedForHeader: false }
 });
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20, // 20 requests per 15 minutes for auth endpoints
   store: createLimiterStore('rl:auth:'),
+  validate: { ip: false, xForwardedForHeader: false }
 });
 
 const proxyLimiter = rateLimit({
