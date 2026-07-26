@@ -1,4 +1,5 @@
 import { db } from '../db/client';
+import * as nodemailer from 'nodemailer';
 
 export class AlertingService {
   /**
@@ -76,14 +77,61 @@ export class AlertingService {
   }
 
   private static async notifySlack(alert: any) {
-    console.log('\n======================================================');
-    console.log(`[SLACK WEBHOOK MOCK] -> New ${alert.severity.toUpperCase()} Alert!`);
-    console.log(`Title: ${alert.title}`);
-    console.log(`Details:`, JSON.stringify(alert.details, null, 2));
-    console.log('======================================================\n');
+    const webhookUrl = process.env.SLACK_WEBHOOK_URL;
+    if (!webhookUrl) return;
+
+    let color = '#36a64f'; // info
+    if (alert.severity === 'warning') color = '#f59e0b';
+    if (alert.severity === 'critical' || alert.severity === 'high') color = '#ef4444';
+
+    const payload = {
+      text: `*${alert.title}*`,
+      attachments: [{
+        color,
+        fields: [
+          { title: 'Severity', value: alert.severity.toUpperCase(), short: true },
+          { title: 'Message', value: JSON.stringify(alert.details, null, 2), short: false }
+        ]
+      }]
+    };
+
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      console.error('Failed to send global Slack alert:', err);
+    }
   }
 
   private static async notifyEmail(alert: any) {
-    console.log(`[EMAIL SENDGRID MOCK] -> Sent email for alert ${alert.id} to org admins.`);
+    if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) return;
+    
+    try {
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT) || 587,
+        auth: {
+          user: process.env.SMTP_USER,
+          pass: process.env.SMTP_PASS
+        }
+      });
+
+      // Get org admins
+      const admins = await db.query(`SELECT email FROM users WHERE org_id = $1 AND role IN ('org_owner', 'org_admin')`, [alert.org_id]);
+      if (admins.rows.length === 0) return;
+      const emails = admins.rows.map((r: any) => r.email).join(',');
+
+      await transporter.sendMail({
+        from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+        to: emails,
+        subject: `[CostWatcher ${alert.severity.toUpperCase()}] ${alert.title}`,
+        text: `Alert Details:\n\n${JSON.stringify(alert.details, null, 2)}`
+      });
+    } catch (err) {
+      console.error('Failed to send global Email alert:', err);
+    }
   }
 }

@@ -23,7 +23,7 @@ export async function triggerEfficiencyRecommender() {
 
     for (const row of res.rows) {
       if (row.model === 'gpt-4') {
-        const potentialSavings = (Number(row.total_cost) * 0.9).toFixed(2); // Mock 90% savings for moving to gpt-4o-mini
+        const potentialSavings = (Number(row.total_cost) * 0.9).toFixed(2); // Estimate ~90% savings based on API pricing
         const msg = `Optimization opportunity: Your team used ${row.total_input} tokens on ${row.model} in the last 7 days. Switching to gpt-4o-mini could save you approximately $${potentialSavings}.`;
 
         // Check if an open recommendation already exists for this team/model this week to avoid spam
