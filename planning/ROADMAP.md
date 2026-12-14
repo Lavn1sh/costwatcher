@@ -131,3 +131,17 @@ Completed on 2026-12-14:
   - Added OpenAPI 3.0 spec + self-contained API Explorer (`GET /api/docs/openapi.json` & `GET /api/docs` in `routes/docs.ts`) with sidebar link
   - Added lightweight Python SDK package (`packages/sdk/python/`) supporting OpenAI & Anthropic clients
   - Added dark-mode contrast rules for native `<select>`, `<option>`, `<input>`, `<pre>`, and `<code>` in `packages/web/src/index.css`
+
+---
+
+## Polish Pass — UI, Dark Mode, Direct Slack/Discord Alerts & Executive PDF (Completed)
+
+- [x] **Dark Mode & UI Polish (`packages/web/src/index.css`, `App.tsx`, `Teams.tsx`, `Settings.tsx`, `Policies.tsx`, `Users.tsx`, `Login.tsx`, `Join.tsx`, `QuickstartPanel.tsx`, `ToastContext.tsx`)**
+  - Replaced non-existent/hardcoded light CSS fallbacks (`#fff`, `#f5f5f5`, `#f3f4f6`, green-on-green key box) with explicit `--cw-*` theme tokens driven by `data-cw-theme="light" | "dark"` (persisted in `localStorage`)
+  - Wrapped `Login` & `Join` inside `<Theme>`, added Recharts dark-mode tooltip/legend/axis contrast rules, 4-card KPI strip, initials avatar, branded logo mark, `.cw-table`, and `.cw-badge` components
+- [x] **Direct User-Connected Slack, Discord, Webhook & Email Alerts (`alerting.service.ts`, `notification.service.ts`, `routes/alerts.ts`, `routes/policies.ts`)**
+  - Automatic anomaly, budget, and efficiency alerts now dispatch directly to all active user-connected org/team `notification_channels` (with global env fallback)
+  - Added Discord webhook embed support alongside Slack, HMAC-signed Webhooks, and Email
+  - Added `POST /api/v1/alerts/:id/notify` + **Send to Slack / Channels** button and connected-channels status banner on the Alerts page
+- [x] **Executive PDF Report Redesign (`report.service.ts`, `dashboardRoutes.ts`, `report.test.ts`)**
+  - Redesigned PDFKit output with dark-slate header banner, 4 KPI cards, horizontal team budget progress bars, zebra-striped provider & model tables, active alert callouts, and `Page X of Y` footers

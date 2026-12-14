@@ -120,9 +120,18 @@ function DashboardApp() {
   const toast = useToast();
   const [activeNav, setActiveNavState] = useState(() => navFromPath(window.location.pathname));
   const [timeRange, setTimeRange] = useState('This Month');
-  const [mode, setMode] = useState<'light' | 'dark'>('light');
+  const [mode, setMode] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('costwatcher_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.cwTheme = mode;
+    localStorage.setItem('costwatcher_theme', mode);
+  }, [mode]);
 
   const setActiveNav = (nav: string) => {
     setActiveNavState(nav);
@@ -163,9 +172,13 @@ function DashboardApp() {
   const [liveFeedEnabled, setLiveFeedEnabled] = useState(false);
   const usagePageSize = 15;
   const [totalSpend, setTotalSpend] = useState(0);
+  const [forecastedSpend, setForecastedSpend] = useState(0);
   const [cacheHitRate, setCacheHitRate] = useState(0);
+  const [alertStatusFilter, setAlertStatusFilter] = useState<'all' | 'open' | 'acknowledged' | 'resolved'>('all');
+  const [connectedChannels, setConnectedChannels] = useState<any[]>([]);
+  const [notifyingAlertId, setNotifyingAlertId] = useState<string | null>(null);
 
-  // Fetch teams list for admin team filter dropdown
+  // Fetch teams list & connected notification channels
   useEffect(() => {
     if (!token) return;
     if (user?.role === 'org_admin' || user?.role === 'org_owner') {
@@ -176,6 +189,12 @@ function DashboardApp() {
         })
         .catch(console.error);
     }
+    fetch('/api/v1/policies/channels', { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.json())
+      .then(data => {
+        if (data.data) setConnectedChannels(data.data);
+      })
+      .catch(console.error);
   }, [token, user?.role]);
 
   // Reset pagination when filters change
@@ -215,6 +234,7 @@ function DashboardApp() {
         setCostTrendData(formatted);
         const total = formatted.reduce((sum: number, curr: any) => sum + (curr.total || 0), 0);
         setTotalSpend(total);
+        setForecastedSpend(Number(forecastData.data?.projectedTotal || 0));
 
         if (costData.data && costData.data.series) {
           let reqs = 0;
@@ -360,7 +380,11 @@ function DashboardApp() {
       const rangeParam = TIME_RANGE_MAP[timeRange] || 'this_month';
       const qs = new URLSearchParams({ range: rangeParam });
       if (selectedTeamFilter) qs.set('team_id', selectedTeamFilter);
-      const query = type === 'csv' ? `?${qs.toString()}` : '';
+      const query = type === 'csv'
+        ? `?${qs.toString()}`
+        : selectedTeamFilter
+          ? `?team_id=${encodeURIComponent(selectedTeamFilter)}`
+          : '';
       const res = await fetch(`/api/v1/dashboard/export/${type}${query}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -381,14 +405,53 @@ function DashboardApp() {
     }
   };
 
-  if (isLoading) return <div style={{ padding: 40 }}><Text type="body">Loading...</Text></div>;
+  if (isLoading) {
+    return (
+      <Theme theme={neutralTheme} mode={mode}>
+        <div style={{ minHeight: '100svh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--cw-bg)', color: 'var(--cw-text)' }}>
+          <Text type="body">Loading CostWatcher...</Text>
+        </div>
+      </Theme>
+    );
+  }
   if (!user) {
     const urlParams = new URLSearchParams(window.location.search);
     const inviteToken = urlParams.get('invite');
     const resetToken = urlParams.get('reset');
-    if (inviteToken) return <Join token={inviteToken} />;
-    return <Login resetToken={resetToken} />;
+    return (
+      <Theme theme={neutralTheme} mode={mode}>
+        {inviteToken ? <Join token={inviteToken} /> : <Login resetToken={resetToken} />}
+      </Theme>
+    );
   }
+
+  const userInitials = (user.name || user.email || 'U')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() || '')
+    .join('');
+
+  const openAlertsCount = alertsData.filter((a) => a.status === 'open').length;
+
+  const handleNotifyAlert = async (alertId: string) => {
+    setNotifyingAlertId(alertId);
+    try {
+      const res = await fetch(`/api/v1/alerts/${alertId}/notify`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to send alert notification');
+        return;
+      }
+      toast.success(data.data?.message || 'Alert sent to connected channels');
+    } catch {
+      toast.error('Failed to send alert notification');
+    } finally {
+      setNotifyingAlertId(null);
+    }
+  };
 
   return (
     <Theme theme={neutralTheme} mode={mode}>
@@ -400,7 +463,11 @@ function DashboardApp() {
           header={
             <SideNavHeading 
               heading="CostWatcher" 
-              icon={<CurrencyDollarIcon className="w-6 h-6 text-green-500" />} 
+              icon={
+                <div className="cw-logo-mark">
+                  <CurrencyDollarIcon style={{ width: 18, height: 18 }} />
+                </div>
+              } 
             />
           }
           footer={
@@ -422,17 +489,17 @@ function DashboardApp() {
               />
               <Divider />
               <HStack gap={3} vAlign="center" padding={2}>
-                <div style={{ width: 32, height: 32, borderRadius: '50%', backgroundColor: 'var(--color-primary)' }} />
+                <div className="cw-avatar">{userInitials}</div>
                 <VStack gap={0}>
                   <Text type="body" weight="semibold">{user.name}</Text>
-                  <Text type="supporting" color="secondary">{user.role}</Text>
+                  <Text type="supporting" color="secondary">{user.role.replace('_', ' ')}</Text>
                 </VStack>
               </HStack>
             </VStack>
           }
         >
           <div style={{ padding: '0 12px 16px 12px', position: 'relative' }}>
-            <HStack gap={2} vAlign="center" style={{ padding: '6px 10px', border: '1px solid var(--color-border)', borderRadius: 6 }}>
+            <HStack gap={2} vAlign="center" style={{ padding: '6px 10px', border: '1px solid var(--cw-border)', borderRadius: 8, backgroundColor: 'var(--cw-surface)' }}>
               <Icon icon={MagnifyingGlassIcon} size="sm" color="secondary" />
               <input
                 ref={searchInputRef}
@@ -445,9 +512,10 @@ function DashboardApp() {
                   border: 'none',
                   outline: 'none',
                   background: 'transparent',
-                  color: 'inherit',
+                  color: 'var(--cw-text)',
                   fontSize: 13,
                   width: '100%',
+                  boxShadow: 'none',
                 }}
               />
             </HStack>
@@ -466,12 +534,13 @@ function DashboardApp() {
                     position: 'absolute',
                     left: 12,
                     right: 12,
-                    top: 42,
+                    top: 44,
                     zIndex: 50,
-                    backgroundColor: 'var(--color-surface, #ffffff)',
-                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--cw-surface)',
+                    color: 'var(--cw-text)',
+                    border: '1px solid var(--cw-border)',
                     borderRadius: 8,
-                    boxShadow: '0 6px 18px rgba(0,0,0,0.12)',
+                    boxShadow: 'var(--cw-shadow)',
                     padding: 6,
                     display: 'flex',
                     flexDirection: 'column',
@@ -486,7 +555,7 @@ function DashboardApp() {
                         setActiveNav(p);
                         setSearchQuery('');
                       }}
-                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'var(--cw-text)', fontSize: 13 }}
                     >
                       Go to <strong>{p}</strong>
                     </button>
@@ -500,7 +569,7 @@ function DashboardApp() {
                         setActiveNav('Dashboard');
                         setSearchQuery('');
                       }}
-                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'var(--cw-text)', fontSize: 13 }}
                     >
                       Filter team: <strong>{t.name}</strong>
                     </button>
@@ -513,13 +582,13 @@ function DashboardApp() {
                         setActiveNav('Alerts');
                         setSearchQuery('');
                       }}
-                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'var(--cw-text)', fontSize: 13 }}
                     >
                       Alert: <strong>{a.title}</strong>
                     </button>
                   ))}
                   {!hasResults && (
-                    <div style={{ padding: '6px 8px', fontSize: 12, opacity: 0.7 }}>No matches</div>
+                    <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--cw-text-secondary)' }}>No matches</div>
                   )}
                 </div>
               );
@@ -539,7 +608,7 @@ function DashboardApp() {
             onClick={() => setActiveNav('Teams')} 
           />
           <SideNavItem 
-            label="Alerts" 
+            label={openAlertsCount > 0 ? `Alerts (${openAlertsCount})` : 'Alerts'} 
             icon={<Icon icon={BellIcon} />} 
             isSelected={activeNav === 'Alerts'} 
             onClick={() => setActiveNav('Alerts')} 
@@ -585,23 +654,23 @@ function DashboardApp() {
           </HStack>
           
           {activeNav === 'Dashboard' && (
-            <HStack hAlign="between" vAlign="center">
-              <HStack gap={2} vAlign="center" style={{ backgroundColor: 'var(--color-surface)', padding: 4, borderRadius: 8, border: '1px solid var(--color-border)' }}>
+            <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <HStack gap={1} vAlign="center" style={{ backgroundColor: 'var(--cw-surface)', padding: 4, borderRadius: 8, border: '1px solid var(--cw-border)' }}>
                 {['This Month', 'Last Month', 'Last 3 Months', 'All Time'].map(tab => (
                   <Button 
                     key={tab} 
                     label={tab} 
                     variant={timeRange === tab ? 'secondary' : 'ghost'} 
                     onClick={() => setTimeRange(tab)}
-                    style={timeRange === tab ? { boxShadow: '0 1px 3px rgba(0,0,0,0.1)' } : undefined}
                   />
                 ))}
               </HStack>
               {(user.role === 'org_admin' || user.role === 'org_owner') && teamsList.length > 0 && (
                 <select
+                  className="cw-select"
+                  style={{ width: 210 }}
                   value={selectedTeamFilter}
                   onChange={(e: any) => setSelectedTeamFilter(e.target.value)}
-                  style={{ padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 8, backgroundColor: 'var(--color-surface)' }}
                 >
                   <option value="">All Teams</option>
                   {teamsList.map(t => (
@@ -616,57 +685,75 @@ function DashboardApp() {
         {/* Dynamic Content based on Nav */}
         {activeNav === 'Dashboard' && (
           <VStack gap={6}>
-            <Heading level={4}>Overview</Heading>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '24px' }}>
-              
-              {/* Total Spend */}
-              <CustomCard 
-                title="Total Spend" 
-                description="Total AI API costs incurred during the selected time period."
-              >
-                <VStack gap={4} hAlign="center" vAlign="center" height="fill">
-                  <Text type="display-2">${totalSpend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
-                  <Text type="body" color="secondary">
-                    Real-time aggregated data from your backend.
-                  </Text>
-                </VStack>
+            {/* 4 Executive KPI Cards */}
+            <div className="cw-kpi-grid">
+              <CustomCard title="Total Spend" description={`Incurred during ${timeRange.toLowerCase()}.`}>
+                <Text type="display-2" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  ${totalSpend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </Text>
               </CustomCard>
 
-              {/* Cache Hit Rate */}
-              <CustomCard 
-                title="Cache Hit Rate" 
-                description="Percentage of requests served instantly from cache at $0 cost."
-              >
-                <VStack gap={4} hAlign="center" vAlign="center" height="fill">
-                  <Text type="display-2">{cacheHitRate.toFixed(1)}%</Text>
-                  <Text type="body" color="secondary">
-                    Overall cache efficiency
-                  </Text>
-                </VStack>
+              <CustomCard title="Forecasted Month-End" description="MTD spend + projected daily trend.">
+                <Text type="display-2" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  ${forecastedSpend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </Text>
               </CustomCard>
 
-              {/* Cost Trend */}
-              <CustomCard 
-                title="Cost Trend & Forecast" 
-                description="Historical spend trajectory over the recent periods with month-end projection."
-              >
-                <div style={{ height: 160, width: '100%', marginTop: 16 }}>
-                  <ResponsiveContainer>
-                    <ComposedChart data={costTrendData.length > 0 ? costTrendData : [{ name: 'No Data', total: 0 }]} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
-                      <Tooltip cursor={{ fill: 'rgba(0,0,0,0.05)' }} contentStyle={{ borderRadius: 8, backgroundColor: 'var(--color-background-surface, #ffffff)', color: 'var(--color-text-primary, #000000)', border: '1px solid var(--color-border)' }} itemStyle={{ color: 'var(--color-text-secondary, #666666)' }} />
-                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--color-text-secondary)' }} />
-                      <Bar dataKey="total" fill="var(--color-data-categorical-slate, #64748b)" radius={[4, 4, 0, 0]} />
-                      <Line type="monotone" dataKey="forecast" stroke="var(--color-data-categorical-blue, #3b82f6)" strokeWidth={2} dot={false} strokeDasharray="5 5" />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
+              <CustomCard title="Cache Hit Rate" description="Requests served from cache at $0 cost.">
+                <Text type="display-2" style={{ fontVariantNumeric: 'tabular-nums' }}>{cacheHitRate.toFixed(1)}%</Text>
+              </CustomCard>
+
+              <CustomCard title="Active Alerts" description="Open anomalies, budgets & tips.">
+                <HStack gap={3} vAlign="center">
+                  <Text type="display-2" style={{ fontVariantNumeric: 'tabular-nums' }}>{openAlertsCount}</Text>
+                  <span className={`cw-badge ${openAlertsCount > 0 ? 'cw-badge--danger' : 'cw-badge--success'}`}>
+                    {openAlertsCount > 0 ? 'Needs review' : 'All clear'}
+                  </span>
+                </HStack>
               </CustomCard>
             </div>
 
+            {/* Spend Trend & Forecast Trajectory */}
+            <Card padding={6}>
+              <VStack gap={3}>
+                <HStack hAlign="between" vAlign="center">
+                  <VStack gap={1}>
+                    <Heading level={4}>Cost Trend & Month-End Forecast</Heading>
+                    <Text type="supporting" color="secondary">Daily actual spend (bars) with projected month-end trajectory (dashed line).</Text>
+                  </VStack>
+                  <HStack gap={3} vAlign="center">
+                    <span className="cw-badge cw-badge--neutral">Actual</span>
+                    <span className="cw-badge cw-badge--info">Forecast</span>
+                  </HStack>
+                </HStack>
+                <div style={{ height: 220, width: '100%' }}>
+                  <ResponsiveContainer>
+                    <ComposedChart data={costTrendData.length > 0 ? costTrendData : [{ name: 'No Data', total: 0 }]} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+                      <Tooltip
+                        cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                        contentStyle={{
+                          borderRadius: 8,
+                          backgroundColor: 'var(--cw-tooltip-bg)',
+                          color: 'var(--cw-tooltip-text)',
+                          border: '1px solid var(--cw-tooltip-border)',
+                          boxShadow: 'var(--cw-shadow)',
+                        }}
+                        labelStyle={{ color: 'var(--cw-tooltip-text)', fontWeight: 600 }}
+                        itemStyle={{ color: 'var(--cw-tooltip-text)' }}
+                        formatter={(value: any) => `$${Number(value).toFixed(2)}`}
+                      />
+                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--cw-text-secondary)' }} />
+                      <Bar dataKey="total" name="Actual Spend" fill="#10b981" radius={[4, 4, 0, 0]} />
+                      <Line type="monotone" dataKey="forecast" name="Forecast" stroke="#3b82f6" strokeWidth={2.5} dot={false} strokeDasharray="5 5" />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </VStack>
+            </Card>
 
-            <HStack gap={6} hAlign="between" style={{ minHeight: 300, alignItems: 'stretch' }}>
-            <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-              <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
+            <div className="cw-two-col">
+            <Card padding={6} style={{ display: 'flex', flexDirection: 'column', minHeight: 320 }}>
+              <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
                 <Heading level={4}>
                   {breakdownDimension === 'team'
                     ? 'Team Breakdown'
@@ -692,51 +779,60 @@ function DashboardApp() {
                   <Text type="supporting" color="secondary">No Data</Text>
                 </div>
               ) : (
-                <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 200 }}>
+                <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 220 }}>
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
-                      <Pie data={providerSplitData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={60} outerRadius={80}>
+                      <Pie data={providerSplitData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={58} outerRadius={82}>
                         {providerSplitData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color || 'gray'} />
+                          <Cell key={`cell-${index}`} fill={entry.color || '#64748b'} />
                         ))}
                       </Pie>
-                      <Tooltip formatter={(value: any) => `$${Number(value).toFixed(2)}`} />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: 8,
+                          backgroundColor: 'var(--cw-tooltip-bg)',
+                          color: 'var(--cw-tooltip-text)',
+                          border: '1px solid var(--cw-tooltip-border)',
+                        }}
+                        itemStyle={{ color: 'var(--cw-tooltip-text)' }}
+                        formatter={(value: any) => `$${Number(value).toFixed(2)}`}
+                      />
                       <Legend verticalAlign="middle" align="right" layout="vertical" formatter={(value, entry: any) => (
-                        <span style={{ color: 'var(--color-text)' }}>
-                          {value} <span style={{ marginLeft: 8, fontWeight: 500 }}>${Number(entry.payload.value).toFixed(2)}</span>
+                        <span style={{ color: 'var(--cw-text)', fontSize: 13 }}>
+                          {value} <span style={{ marginLeft: 8, fontWeight: 600 }}>${Number(entry.payload.value).toFixed(2)}</span>
                         </span>
                       )} />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
               )}
-              <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>
+              <Text type="supporting" color="secondary" style={{ marginTop: 12 }}>
                 Distribution of costs grouped by {breakdownDimension}.
               </Text>
             </Card>
 
-            <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-              <Heading level={4} style={{ marginBottom: 16 }}>Top Users</Heading>
+            <Card padding={6} style={{ display: 'flex', flexDirection: 'column', minHeight: 320 }}>
+              <Heading level={4} style={{ marginBottom: 16 }}>Top End Users</Heading>
               {topUsersData.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                   <Text type="supporting" color="secondary">No User Data</Text>
                 </div>
               ) : (
-                <VStack gap={4} style={{ flex: 1, overflowY: 'auto', maxHeight: 350, paddingRight: 8 }}>
+                <VStack gap={3} style={{ flex: 1, overflowY: 'auto', maxHeight: 320, paddingRight: 4 }}>
                   {topUsersData.map(u => (
-                    <HStack key={u.end_user_id} hAlign="between" vAlign="center" style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 8 }}>
-                      <VStack gap={1}>
-                        <Text type="body" style={{ fontWeight: 500 }}>{u.end_user_id}</Text>
-                        <Text type="supporting" color="secondary">{u.team_name}</Text>
+                    <HStack key={`${u.end_user_id}-${u.team_name}`} hAlign="between" vAlign="center" style={{ borderBottom: '1px solid var(--cw-border)', paddingBottom: 10 }}>
+                      <VStack gap={0}>
+                        <Text type="body" weight="semibold">{u.end_user_id}</Text>
+                        <Text type="supporting" color="secondary">{u.team_name} • {Number(u.requests || 0).toLocaleString()} reqs</Text>
                       </VStack>
-                      <Text type="body">${Number(u.cost).toFixed(2)}</Text>
+                      <Text type="body" weight="semibold" style={{ fontVariantNumeric: 'tabular-nums' }}>${Number(u.cost).toFixed(2)}</Text>
                     </HStack>
                   ))}
                 </VStack>
               )}
-              <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>Highest spending end-users tracked across all teams.</Text>
+              <Text type="supporting" color="secondary" style={{ marginTop: 12 }}>Highest spending end-users tracked across teams.</Text>
             </Card>
-          </HStack>
+          </div>
 
           {/* MONTHLY BUDGETS */}
           <Card padding={5}>
@@ -789,26 +885,22 @@ function DashboardApp() {
             <VStack gap={4}>
               <Heading level={4}>Cost by Tag</Heading>
               {tagsData.length > 0 ? (
-                <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+                <table className="cw-table">
                   <thead>
-                    <tr style={{ borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-background-subtle)' }}>
-                      <th style={{ padding: '8px 12px' }}><Text type="supporting" weight="semibold">Tag Key</Text></th>
-                      <th style={{ padding: '8px 12px' }}><Text type="supporting" weight="semibold">Tag Value</Text></th>
-                      <th style={{ padding: '8px 12px' }}><Text type="supporting" weight="semibold">Cost</Text></th>
-                      <th style={{ padding: '8px 12px' }}><Text type="supporting" weight="semibold">Requests</Text></th>
+                    <tr>
+                      <th>Tag Key</th>
+                      <th>Tag Value</th>
+                      <th>Cost</th>
+                      <th>Requests</th>
                     </tr>
                   </thead>
                   <tbody>
                     {tagsData.map((t, i) => (
-                      <tr key={i} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                        <td style={{ padding: '8px 12px' }}>
-                          <div style={{ backgroundColor: 'var(--color-surface-hover, #f3f4f6)', padding: '2px 8px', borderRadius: 4, display: 'inline-block' }}>
-                            <Text type="body" weight="medium">{t.tag_key}</Text>
-                          </div>
-                        </td>
-                        <td style={{ padding: '8px 12px' }}><Text type="body">{t.tag_value}</Text></td>
-                        <td style={{ padding: '8px 12px' }}><Text type="body" weight="semibold">${Number(t.total_cost).toFixed(2)}</Text></td>
-                        <td style={{ padding: '8px 12px' }}><Text type="body" color="secondary">{t.request_count}</Text></td>
+                      <tr key={i}>
+                        <td><span className="cw-badge cw-badge--neutral">{t.tag_key}</span></td>
+                        <td>{t.tag_value}</td>
+                        <td className="cw-num" style={{ fontWeight: 600 }}>${Number(t.total_cost).toFixed(2)}</td>
+                        <td className="cw-num" style={{ color: 'var(--cw-text-secondary)' }}>{Number(t.request_count).toLocaleString()}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -827,9 +919,10 @@ function DashboardApp() {
                   <Heading level={4}>Recent Requests</Heading>
                   <Button
                     variant={liveFeedEnabled ? 'primary' : 'secondary'}
-                    label={liveFeedEnabled ? '● Live' : 'Enable Live Feed'}
+                    label={liveFeedEnabled ? 'Live Feed Active' : 'Enable Live Feed'}
                     onClick={() => setLiveFeedEnabled((v) => !v)}
                   />
+                  {liveFeedEnabled && <span className="cw-live-dot" title="Receiving live events" />}
                 </HStack>
                 <Text type="supporting" color="secondary">
                   {usageTotal > 0
@@ -840,52 +933,44 @@ function DashboardApp() {
               {usageEvents.length > 0 ? (
                 <>
                   <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+                    <table className="cw-table">
                       <thead>
-                        <tr style={{ borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-background-subtle)' }}>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Time</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Team</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Provider</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Model</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Tokens (In / Out)</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Latency</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Status</Text></th>
-                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Cost</Text></th>
+                        <tr>
+                          <th>Time</th>
+                          <th>Team / Project</th>
+                          <th>Provider</th>
+                          <th>Model</th>
+                          <th>Tokens (In / Out)</th>
+                          <th>Latency</th>
+                          <th>Status</th>
+                          <th>Cost</th>
                         </tr>
                       </thead>
                       <tbody>
                         {usageEvents.map((ev: any) => (
-                          <tr key={ev.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                            <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
-                              <Text type="supporting" color="secondary">{new Date(ev.created_at).toLocaleString()}</Text>
+                          <tr key={ev.id}>
+                            <td style={{ whiteSpace: 'nowrap', color: 'var(--cw-text-secondary)', fontSize: 12.5 }}>
+                              {new Date(ev.created_at).toLocaleString()}
                             </td>
-                            <td style={{ padding: '8px 10px' }}>
-                              <Text type="body">
-                                {ev.team_name}
-                                {ev.project_name ? ` / ${ev.project_name}` : ''}
-                              </Text>
+                            <td>
+                              {ev.team_name}
+                              {ev.project_name ? ` / ${ev.project_name}` : ''}
                             </td>
-                            <td style={{ padding: '8px 10px' }}><Text type="body">{ev.provider_display_name || ev.provider_name}</Text></td>
-                            <td style={{ padding: '8px 10px' }}><Text type="body" weight="medium">{ev.model || 'unknown'}</Text></td>
-                            <td style={{ padding: '8px 10px' }}>
-                              <Text type="supporting" color="secondary">
-                                {Number(ev.input_units || 0).toLocaleString()} / {Number(ev.output_units || 0).toLocaleString()}
-                                {Number(ev.cached_input_units || 0) > 0
-                                  ? ` (${Number(ev.cached_input_units).toLocaleString()} cached)`
-                                  : ''}
-                              </Text>
+                            <td>{ev.provider_display_name || ev.provider_name}</td>
+                            <td style={{ fontWeight: 600 }}>{ev.model || 'unknown'}</td>
+                            <td className="cw-num" style={{ color: 'var(--cw-text-secondary)', fontSize: 12.5 }}>
+                              {Number(ev.input_units || 0).toLocaleString()} / {Number(ev.output_units || 0).toLocaleString()}
+                              {Number(ev.cached_input_units || 0) > 0
+                                ? ` (${Number(ev.cached_input_units).toLocaleString()} cached)`
+                                : ''}
                             </td>
-                            <td style={{ padding: '8px 10px' }}><Text type="supporting" color="secondary">{ev.latency_ms} ms</Text></td>
-                            <td style={{ padding: '8px 10px' }}>
-                              <Text
-                                type="supporting"
-                                weight="semibold"
-                                style={{ color: Number(ev.status_code) >= 400 ? 'var(--color-data-categorical-red, #ef4444)' : 'var(--color-data-categorical-green, #10b981)' }}
-                              >
+                            <td className="cw-num" style={{ color: 'var(--cw-text-secondary)', fontSize: 12.5 }}>{ev.latency_ms} ms</td>
+                            <td>
+                              <span className={`cw-badge ${Number(ev.status_code) >= 400 ? 'cw-badge--danger' : 'cw-badge--success'}`}>
                                 {ev.status_code}
-                              </Text>
+                              </span>
                             </td>
-                            <td style={{ padding: '8px 10px' }}><Text type="body" weight="semibold">${Number(ev.total_cost || 0).toFixed(4)}</Text></td>
+                            <td className="cw-num" style={{ fontWeight: 600 }}>${Number(ev.total_cost || 0).toFixed(4)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -919,51 +1004,123 @@ function DashboardApp() {
         )}
 
         {activeNav === 'Alerts' && (
-          <VStack gap={4} style={{ maxWidth: 800 }}>
-            {alertsData.length === 0 ? (
-              <Card style={{ padding: 60, textAlign: 'center' }}>
-                <Text type="body" color="secondary">No alerts found.</Text>
-              </Card>
-            ) : (
-              alertsData.map((alert: any) => (
-                <Card key={alert.id} style={{ padding: 20 }}>
-                  <VStack gap={2}>
-                    <HStack hAlign="between" vAlign="center">
-                      <Heading level={4} style={{ color: alert.severity === 'critical' || alert.severity === 'high' ? 'var(--color-data-categorical-red, red)' : alert.type === 'recommendation' ? 'var(--color-data-categorical-blue, #3b82f6)' : 'var(--color-data-categorical-orange, orange)' }}>
-                        [{alert.type === 'recommendation' ? 'TIP' : alert.severity.toUpperCase()}] {alert.title}
-                      </Heading>
-                      <Text type="supporting" color="secondary">{new Date(alert.created_at).toLocaleString()}</Text>
-                    </HStack>
-                    <Text type="body">{formatAlertDetails(alert)}</Text>
-                    <HStack gap={2} vAlign="center">
-                      <Text type="supporting" color="secondary">Status: {alert.status}</Text>
-                      {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && alert.status === 'open' && (
-                        <Button variant="secondary" label="Acknowledge" onClick={async () => {
-                          const res = await fetch(`/api/v1/alerts/${alert.id}/acknowledge`, {
-                            method: 'POST',
-                            headers: { Authorization: `Bearer ${token}` },
-                          });
-                          if (res.ok) {
-                            setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'acknowledged' } : a));
-                          }
-                        }} />
-                      )}
-                      {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && (alert.status === 'open' || alert.status === 'acknowledged') && (
-                        <Button variant="ghost" label="Resolve" onClick={async () => {
-                          const res = await fetch(`/api/v1/alerts/${alert.id}/resolve`, {
-                            method: 'POST',
-                            headers: { Authorization: `Bearer ${token}` },
-                          });
-                          if (res.ok) {
-                            setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'resolved' } : a));
-                          }
-                        }} />
-                      )}
-                    </HStack>
-                  </VStack>
-                </Card>
-              ))
-            )}
+          <VStack gap={5} style={{ maxWidth: 900 }}>
+            {/* Connected Notification Channels Banner */}
+            <Card padding={4}>
+              <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <VStack gap={1}>
+                  <HStack gap={2} vAlign="center">
+                    <Text type="body" weight="semibold">Direct Alert Delivery</Text>
+                    <span className={`cw-badge ${connectedChannels.length > 0 ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                      {connectedChannels.length} channel{connectedChannels.length === 1 ? '' : 's'} connected
+                    </span>
+                  </HStack>
+                  <Text type="supporting" color="secondary">
+                    {connectedChannels.length > 0
+                      ? `Routing automatically to: ${connectedChannels.map((c) => `${c.name} (${c.type})`).join(', ')}`
+                      : 'Connect Slack, Discord, Webhook, or Email under Policies to receive real-time alerts automatically.'}
+                  </Text>
+                </VStack>
+                {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && (
+                  <Button variant="secondary" label="Configure Slack / Channels" onClick={() => setActiveNav('Policies')} />
+                )}
+              </HStack>
+            </Card>
+
+            {/* Status Filter Pills */}
+            <HStack gap={2} vAlign="center">
+              {(['all', 'open', 'acknowledged', 'resolved'] as const).map((statusTab) => (
+                <Button
+                  key={statusTab}
+                  variant={alertStatusFilter === statusTab ? 'primary' : 'secondary'}
+                  label={statusTab.charAt(0).toUpperCase() + statusTab.slice(1)}
+                  onClick={() => setAlertStatusFilter(statusTab)}
+                />
+              ))}
+            </HStack>
+
+            {(() => {
+              const filteredAlerts = alertsData.filter(
+                (a) => alertStatusFilter === 'all' || a.status === alertStatusFilter
+              );
+              if (filteredAlerts.length === 0) {
+                return (
+                  <Card style={{ padding: 60, textAlign: 'center' }}>
+                    <Text type="body" color="secondary">No alerts matching this filter.</Text>
+                  </Card>
+                );
+              }
+              return filteredAlerts.map((alert: any) => {
+                const isCritical = alert.severity === 'critical' || alert.severity === 'high';
+                const isTip = alert.type === 'recommendation';
+                const accentColor = isCritical
+                  ? 'var(--cw-red)'
+                  : isTip
+                    ? 'var(--cw-blue)'
+                    : 'var(--cw-amber)';
+                const badgeClass = isCritical
+                  ? 'cw-badge--danger'
+                  : isTip
+                    ? 'cw-badge--info'
+                    : 'cw-badge--warning';
+
+                return (
+                  <Card key={alert.id} style={{ padding: 20, borderLeft: `4px solid ${accentColor}` }}>
+                    <VStack gap={3}>
+                      <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 8 }}>
+                        <HStack gap={2} vAlign="center">
+                          <span className={`cw-badge ${badgeClass}`}>
+                            {isTip ? 'TIP' : (alert.severity || 'INFO').toUpperCase()}
+                          </span>
+                          {alert.team_name && (
+                            <span className="cw-badge cw-badge--neutral">{alert.team_name}</span>
+                          )}
+                          <Heading level={4}>{alert.title}</Heading>
+                        </HStack>
+                        <Text type="supporting" color="secondary">{new Date(alert.created_at).toLocaleString()}</Text>
+                      </HStack>
+                      <Text type="body">{formatAlertDetails(alert)}</Text>
+                      <HStack gap={2} vAlign="center" style={{ flexWrap: 'wrap' }}>
+                        <span className={`cw-badge ${alert.status === 'resolved' ? 'cw-badge--success' : alert.status === 'acknowledged' ? 'cw-badge--info' : 'cw-badge--neutral'}`}>
+                          {alert.status.toUpperCase()}
+                        </span>
+                        {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && (
+                          <Button
+                            variant="secondary"
+                            label={notifyingAlertId === alert.id ? 'Sending...' : 'Send to Slack / Channels'}
+                            onClick={() => handleNotifyAlert(alert.id)}
+                          />
+                        )}
+                        {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && alert.status === 'open' && (
+                          <Button variant="secondary" label="Acknowledge" onClick={async () => {
+                            const res = await fetch(`/api/v1/alerts/${alert.id}/acknowledge`, {
+                              method: 'POST',
+                              headers: { Authorization: `Bearer ${token}` },
+                            });
+                            if (res.ok) {
+                              setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'acknowledged' } : a));
+                              toast.success('Alert acknowledged');
+                            }
+                          }} />
+                        )}
+                        {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && (alert.status === 'open' || alert.status === 'acknowledged') && (
+                          <Button variant="ghost" label="Resolve" onClick={async () => {
+                            const res = await fetch(`/api/v1/alerts/${alert.id}/resolve`, {
+                              method: 'POST',
+                              headers: { Authorization: `Bearer ${token}` },
+                            });
+                            if (res.ok) {
+                              setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'resolved' } : a));
+                              toast.success('Alert resolved');
+                            }
+                          }} />
+                        )}
+                      </HStack>
+                    </VStack>
+                  </Card>
+                );
+              });
+            })()}
           </VStack>
         )}
 

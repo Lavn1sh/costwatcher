@@ -83,10 +83,17 @@ export const Login = ({ resetToken }: { resetToken?: string | null }) => {
   };
 
   return (
-    <div style={{ height: '100svh', width: '100vw', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--color-surface)' }}>
-      <Card style={{ width: 400 }}>
+    <div style={{ height: '100svh', width: '100vw', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--cw-bg)', padding: 16, boxSizing: 'border-box' }}>
+      <Card style={{ width: '100%', maxWidth: 420, boxShadow: 'var(--cw-shadow)' }}>
         <form onSubmit={handleSubmit}>
           <VStack gap={4} padding={6}>
+            <HStack gap={3} vAlign="center">
+              <div className="cw-logo-mark" style={{ width: 34, height: 34, fontSize: 16, fontWeight: 800 }}>$</div>
+              <VStack gap={0}>
+                <Text type="body" weight="semibold">CostWatcher</Text>
+                <Text type="supporting" color="secondary">AI FinOps & LLM Gateway</Text>
+              </VStack>
+            </HStack>
             <Heading level={3}>
               {view === 'register'
                 ? 'Create an Account'

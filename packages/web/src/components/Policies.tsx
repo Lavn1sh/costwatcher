@@ -197,10 +197,10 @@ export function Policies() {
                           ? `Alert if daily spend > $${p.condition_value.amount}` 
                           : `Alert if budget utilization > ${p.condition_value.percentage}%`}
                       </Text>
-                      <HStack gap={2} style={{ marginTop: 8 }}>
-                        <div style={{ backgroundColor: 'var(--color-surface-hover)', padding: '2px 6px', borderRadius: 4 }}>
-                          <Text type="supporting" weight="semibold">{p.severity.toUpperCase()}</Text>
-                        </div>
+                      <HStack gap={2} vAlign="center" style={{ marginTop: 8 }}>
+                        <span className={`cw-badge ${p.severity === 'critical' ? 'cw-badge--danger' : p.severity === 'warning' ? 'cw-badge--warning' : 'cw-badge--info'}`}>
+                          {p.severity.toUpperCase()}
+                        </span>
                         {p.channels && p.channels.length > 0 && (
                           <Text type="supporting" color="secondary">Routing to: {p.channels.map((c: any) => c.name).join(', ')}</Text>
                         )}
@@ -230,9 +230,9 @@ export function Policies() {
                   <div style={{ flex: 1 }}>
                     <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Condition</Text>
                     <select 
+                      className="cw-select"
                       value={newPolicyCondition}
                       onChange={(e: any) => setNewPolicyCondition(e.target.value)}
-                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                     >
                       <option value="daily_spend_exceeds">Daily Spend Exceeds ($)</option>
                       <option value="budget_percentage_exceeds">Budget Usage Exceeds (%)</option>
@@ -246,9 +246,9 @@ export function Policies() {
                   <div style={{ flex: 1 }}>
                     <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Severity</Text>
                     <select 
+                      className="cw-select"
                       value={newPolicySeverity}
                       onChange={(e: any) => setNewPolicySeverity(e.target.value)}
-                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                     >
                       <option value="info">Info</option>
                       <option value="warning">Warning</option>
@@ -258,9 +258,9 @@ export function Policies() {
                   <div style={{ flex: 1 }}>
                     <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Notification Channel</Text>
                     <select 
+                      className="cw-select"
                       value={selectedChannel}
                       onChange={(e: any) => setSelectedChannel(e.target.value)}
-                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                     >
                       <option value="">(None)</option>
                       {channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -279,13 +279,13 @@ export function Policies() {
             <VStack gap={4}>
               <Heading level={4}>Notification Channels</Heading>
               {newWebhookSecret && (
-                <div style={{ padding: 12, borderRadius: 6, border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
+                <div className="cw-callout-success">
                   <VStack gap={2}>
                     <HStack hAlign="between" vAlign="center">
                       <Text type="supporting" weight="semibold">Webhook HMAC Signing Secret (shown once):</Text>
                       <Button variant="ghost" label="Dismiss" onClick={() => setNewWebhookSecret(null)} />
                     </HStack>
-                    <code style={{ fontSize: 12, wordBreak: 'break-all' }}>{newWebhookSecret}</code>
+                    <code className="cw-inline-code" style={{ wordBreak: 'break-all' }}>{newWebhookSecret}</code>
                     <Button
                       variant="secondary"
                       label="Copy Secret"
@@ -298,15 +298,18 @@ export function Policies() {
                 </div>
               )}
               {channels.map(c => (
-                <HStack key={c.id} hAlign="between" vAlign="center" style={{ padding: 12, border: '1px solid var(--color-border)', borderRadius: 6 }}>
+                <HStack key={c.id} hAlign="between" vAlign="center" style={{ padding: 12, border: '1px solid var(--cw-border)', borderRadius: 8 }}>
                   <VStack gap={1}>
                     <HStack gap={2} vAlign="center">
                       <Icon icon={BellAlertIcon} size="sm" color="secondary" />
                       <Text type="body" weight="semibold">{c.name}</Text>
                     </HStack>
-                    <Text type="supporting" color="secondary" style={{textTransform: 'uppercase'}}>
-                      {c.type}{c.has_signing_secret ? ' • HMAC-SHA256' : ''}
-                    </Text>
+                    <HStack gap={2} vAlign="center">
+                      <span className={`cw-badge ${c.type === 'slack' ? 'cw-badge--success' : c.type === 'discord' ? 'cw-badge--info' : 'cw-badge--neutral'}`}>
+                        {c.type.toUpperCase()}
+                      </span>
+                      {c.has_signing_secret && <span className="cw-badge cw-badge--neutral">HMAC-SHA256</span>}
+                    </HStack>
                   </VStack>
                   <HStack gap={1} vAlign="center">
                     <Button
@@ -337,16 +340,34 @@ export function Policies() {
                 <div style={{ width: '100%' }}>
                   <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Channel Type</Text>
                   <select 
+                    className="cw-select"
                     value={newChannelType}
                     onChange={(e: any) => setNewChannelType(e.target.value)}
-                    style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                   >
-                    <option value="slack">Slack Webhook</option>
-                    <option value="webhook">Generic HTTP Webhook</option>
-                    <option value="email">Email</option>
+                    <option value="slack">Slack Incoming Webhook</option>
+                    <option value="discord">Discord Webhook</option>
+                    <option value="webhook">Generic HTTP Webhook (HMAC-Signed)</option>
+                    <option value="email">Email (SMTP)</option>
                   </select>
                 </div>
-                <TextInput label={newChannelType === 'email' ? 'Email Address' : 'Webhook URL'} value={newChannelConfig} onChange={setNewChannelConfig} isRequired />
+                <TextInput
+                  label={newChannelType === 'email' ? 'Email Address' : 'Webhook URL'}
+                  placeholder={
+                    newChannelType === 'slack'
+                      ? 'https://hooks.slack.com/services/...'
+                      : newChannelType === 'discord'
+                        ? 'https://discord.com/api/webhooks/...'
+                        : newChannelType === 'email'
+                          ? 'alerts@company.com'
+                          : 'https://api.company.com/webhooks/costwatcher'
+                  }
+                  value={newChannelConfig}
+                  onChange={setNewChannelConfig}
+                  isRequired
+                />
+                <Text type="supporting" color="secondary">
+                  Connected channels automatically receive all anomaly, budget, and policy alerts for your organization.
+                </Text>
                 <Button type="submit" variant="secondary" label="Add Channel" />
               </VStack>
             </form>

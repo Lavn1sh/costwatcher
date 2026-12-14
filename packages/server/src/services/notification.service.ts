@@ -7,6 +7,7 @@ export interface AlertPayload {
   severity: string;
   title: string;
   message: string;
+  teamName?: string;
 }
 
 export class NotificationService {
@@ -26,18 +27,23 @@ export class NotificationService {
   }
 
   /**
-   * Dispatch an alert to all channels connected to a policy.
+   * Dispatch an alert to all active channels provided. Returns count of successful deliveries.
    */
-  static async dispatch(alert: AlertPayload, channels: any[]) {
+  static async dispatch(alert: AlertPayload, channels: any[]): Promise<{ sent: number; failed: number }> {
+    let sent = 0;
+    let failed = 0;
     for (const channel of channels) {
-      if (!channel.is_active) continue;
+      if (channel.is_active === false) continue;
 
       try {
         await this.deliverToChannel(channel, alert);
+        sent++;
       } catch (err) {
+        failed++;
         console.error(`Failed to send alert to channel ${channel.name} (${channel.type}):`, err);
       }
     }
+    return { sent, failed };
   }
 
   /**
@@ -56,6 +62,8 @@ export class NotificationService {
   private static async deliverToChannel(channel: any, alert: AlertPayload): Promise<void> {
     if (channel.type === 'slack') {
       await this.sendSlack(channel.config?.url, alert);
+    } else if (channel.type === 'discord') {
+      await this.sendDiscord(channel.config?.url, alert);
     } else if (channel.type === 'webhook') {
       await this.sendWebhook(channel.config?.url, alert, channel.signing_secret || null);
     } else if (channel.type === 'email') {
@@ -66,20 +74,25 @@ export class NotificationService {
   private static async sendSlack(webhookUrl: string, alert: AlertPayload) {
     if (!webhookUrl) throw new Error('Slack webhook URL is missing');
 
-    let color = '#36a64f'; // info
-    if (alert.severity === 'warning') color = '#f59e0b';
-    if (alert.severity === 'critical') color = '#ef4444';
+    const sev = (alert.severity || 'info').toLowerCase();
+    let color = '#10b981'; // info / low
+    if (sev === 'warning' || sev === 'medium') color = '#f59e0b';
+    if (sev === 'critical' || sev === 'high') color = '#ef4444';
+
+    const fields = [
+      { title: 'Severity', value: sev.toUpperCase(), short: true },
+      { title: 'Source', value: alert.policyName || alert.teamName || 'CostWatcher Monitor', short: true },
+      { title: 'Details', value: alert.message, short: false },
+    ];
 
     const payload = {
-      text: `*${alert.title}*`,
+      text: `*[CostWatcher ${sev.toUpperCase()}] ${alert.title}*`,
       attachments: [
         {
           color,
-          fields: [
-            { title: 'Severity', value: alert.severity.toUpperCase(), short: true },
-            { title: 'Policy', value: alert.policyName || 'N/A', short: true },
-            { title: 'Message', value: alert.message, short: false },
-          ],
+          fields,
+          footer: 'CostWatcher FinOps',
+          ts: Math.floor(Date.now() / 1000),
         },
       ],
     };
@@ -94,10 +107,44 @@ export class NotificationService {
     }
   }
 
+  private static async sendDiscord(webhookUrl: string, alert: AlertPayload) {
+    if (!webhookUrl) throw new Error('Discord webhook URL is missing');
+
+    const sev = (alert.severity || 'info').toLowerCase();
+    let color = 0x10b981; // emerald
+    if (sev === 'warning' || sev === 'medium') color = 0xf59e0b; // amber
+    if (sev === 'critical' || sev === 'high') color = 0xef4444; // red
+
+    const payload = {
+      embeds: [
+        {
+          title: alert.title,
+          description: alert.message,
+          color,
+          fields: [
+            { name: 'Severity', value: sev.toUpperCase(), inline: true },
+            { name: 'Source', value: alert.policyName || alert.teamName || 'CostWatcher Monitor', inline: true },
+          ],
+          footer: { text: 'CostWatcher FinOps' },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    };
+
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`Discord webhook responded with HTTP ${res.status}`);
+    }
+  }
+
   private static async sendWebhook(webhookUrl: string, alert: AlertPayload, signingSecret: string | null) {
     if (!webhookUrl) throw new Error('Webhook URL is missing');
 
-    const rawBody = JSON.stringify(alert);
+    const rawBody = JSON.stringify({ ...alert, timestamp: new Date().toISOString() });
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -137,7 +184,7 @@ export class NotificationService {
       from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
       to: emailAddress,
       subject: `[CostWatcher ${alert.severity.toUpperCase()}] ${alert.title}`,
-      text: `${alert.message}\n\nPolicy: ${alert.policyName || 'N/A'}`,
+      text: `${alert.message}\n\nSource: ${alert.policyName || alert.teamName || 'CostWatcher'}`,
     });
   }
 }

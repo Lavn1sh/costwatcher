@@ -87,4 +87,44 @@ router.post('/:id/resolve', requireRole(['org_owner', 'org_admin', 'team_lead'])
   }
 });
 
+// POST /api/v1/alerts/:id/notify — Push alert directly to connected Slack/Discord/Webhook/Email channels
+router.post('/:id/notify', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const hasAccess = await checkAlertAccess(req, id);
+    if (!hasAccess) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const stats = await AlertingService.notifyAlertById(id, req.user!.orgId);
+    if (!stats) {
+      return res.status(404).json({ error: 'Alert not found' });
+    }
+
+    if (stats.totalChannels === 0) {
+      return res.status(400).json({
+        error: 'No active Slack, Discord, Webhook, or Email channels connected yet. Add one under Policies & Channels.',
+      });
+    }
+
+    if (stats.sent === 0 && stats.failed > 0) {
+      return res.status(502).json({
+        error: 'Failed to deliver alert to connected channels. Verify your webhook URLs or SMTP settings.',
+      });
+    }
+
+    res.json({
+      data: {
+        message: `Delivered alert to ${stats.sent} channel${stats.sent === 1 ? '' : 's'}${stats.failed > 0 ? ` (${stats.failed} failed)` : ''}.`,
+        ...stats,
+      },
+      meta: {},
+    });
+  } catch (error) {
+    console.error('Error dispatching alert:', error);
+    res.status(500).json({ error: 'Failed to send alert notification' });
+  }
+});
+
 export default router;

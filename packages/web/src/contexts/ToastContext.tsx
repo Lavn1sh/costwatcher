@@ -16,10 +16,10 @@ interface ToastContextType {
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
-const VARIANT_COLORS: Record<ToastVariant, { bg: string; border: string; text: string }> = {
-  success: { bg: '#ecfdf5', border: '#10b981', text: '#065f46' },
-  error: { bg: '#fef2f2', border: '#ef4444', text: '#991b1b' },
-  info: { bg: '#eff6ff', border: '#3b82f6', text: '#1e40af' },
+const VARIANT_STYLES: Record<ToastVariant, { bg: string; border: string; text: string }> = {
+  success: { bg: 'var(--cw-surface)', border: 'var(--cw-accent)', text: 'var(--cw-accent-text)' },
+  error: { bg: 'var(--cw-surface)', border: 'var(--cw-red)', text: 'var(--cw-red-text)' },
+  info: { bg: 'var(--cw-surface)', border: 'var(--cw-blue)', text: 'var(--cw-blue-text)' },
 };
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -63,17 +63,18 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }}
         >
           {toasts.map((t) => {
-            const palette = VARIANT_COLORS[t.variant];
+            const palette = VARIANT_STYLES[t.variant];
             return (
               <div
                 key={t.id}
                 style={{
                   backgroundColor: palette.bg,
-                  color: palette.text,
+                  color: 'var(--cw-text)',
                   border: `1px solid ${palette.border}`,
+                  borderLeft: `4px solid ${palette.border}`,
                   borderRadius: 8,
                   padding: '10px 14px',
-                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+                  boxShadow: 'var(--cw-shadow)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -82,7 +83,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   lineHeight: 1.4,
                 }}
               >
-                <span>{t.message}</span>
+                <span style={{ color: palette.text, fontWeight: 500 }}>{t.message}</span>
                 <button
                   type="button"
                   onClick={() => dismiss(t.id)}
@@ -90,7 +91,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    color: palette.text,
+                    color: 'var(--cw-text-secondary)',
                     cursor: 'pointer',
                     fontWeight: 700,
                     padding: '0 4px',

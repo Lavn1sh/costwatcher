@@ -118,14 +118,14 @@ export function Users() {
       </HStack>
 
       {generatedInviteUrl && (
-        <Card padding={4} style={{ border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
+        <div className="cw-callout-success">
           <VStack gap={2}>
             <HStack hAlign="between" vAlign="center">
-              <Text type="body" weight="semibold">Share this invitation link:</Text>
+              <Text type="body" weight="semibold" style={{ color: 'var(--cw-accent-text)' }}>Share this invitation link:</Text>
               <Button variant="ghost" label="Dismiss" onClick={() => setGeneratedInviteUrl(null)} />
             </HStack>
             <HStack gap={2} vAlign="center">
-              <code style={{ flex: 1, fontSize: 12, padding: 8, borderRadius: 4, border: '1px solid var(--color-border)', overflowX: 'auto' }}>
+              <code className="cw-inline-code" style={{ flex: 1, overflowX: 'auto' }}>
                 {generatedInviteUrl}
               </code>
               <Button
@@ -138,7 +138,7 @@ export function Users() {
               />
             </HStack>
           </VStack>
-        </Card>
+        </div>
       )}
 
       {isInviting && (
@@ -150,20 +150,20 @@ export function Users() {
                 <div style={{ flex: 1 }}>
                   <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Email Address</Text>
                   <input 
+                    className="cw-input"
                     type="email" 
                     placeholder="colleague@example.com" 
                     value={inviteEmail}
                     onChange={(e: any) => setInviteEmail(e.target.value)}
                     required
-                    style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6 }}
                   />
                 </div>
                 <div style={{ width: 200 }}>
                   <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Role</Text>
                   <select 
+                    className="cw-select"
                     value={inviteRole}
                     onChange={(e: any) => setInviteRole(e.target.value)}
-                    style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6 }}
                   >
                     <option value="team_member">Team Member</option>
                     <option value="team_lead">Team Lead</option>
@@ -178,23 +178,24 @@ export function Users() {
       )}
 
       <Card padding={0}>
-        <div style={{ padding: 16, borderBottom: '1px solid var(--color-border)' }}>
+        <div style={{ padding: 16, borderBottom: '1px solid var(--cw-border)' }}>
           <input 
+            className="cw-input"
             placeholder="Search users..." 
             value={search}
             onChange={(e: any) => setSearch(e.target.value)}
-            style={{ width: '100%', maxWidth: 300, padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6 }}
+            style={{ maxWidth: 300 }}
           />
         </div>
-        <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+        <table className="cw-table">
           <thead>
-            <tr style={{ borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-background-subtle)' }}>
-              <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Name</Text></th>
-              <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Email</Text></th>
-              <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Role</Text></th>
-              <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Joined</Text></th>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th>Joined</th>
               {(user?.role === 'org_admin' || user?.role === 'org_owner') && (
-                <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Actions</Text></th>
+                <th>Actions</th>
               )}
             </tr>
           </thead>
@@ -211,10 +212,11 @@ export function Users() {
                 <td style={{ padding: '12px 16px' }}>
                   {(user?.role === 'org_admin' || user?.role === 'org_owner') ? (
                     <select 
+                      className="cw-select"
+                      style={{ width: 'auto', padding: '4px 10px' }}
                       value={u.role}
                       onChange={(e: any) => handleRoleChange(u.id, e.target.value)}
                       disabled={u.role === 'org_owner' && user?.role !== 'org_owner'}
-                      style={{ padding: '4px 8px', borderRadius: 4, border: '1px solid var(--color-border)' }}
                     >
                       <option value="team_member">Team Member</option>
                       <option value="team_lead">Team Lead</option>

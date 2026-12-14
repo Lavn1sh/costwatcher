@@ -384,9 +384,9 @@ export function Settings() {
               <div style={{ width: 220 }}>
                 <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
                 <select 
+                  className="cw-select"
                   value={newProvider}
                   onChange={(e: any) => setNewProvider(e.target.value)}
-                  style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                 >
                   <option value="openai">OpenAI</option>
                   <option value="anthropic">Anthropic</option>
@@ -436,9 +436,9 @@ export function Settings() {
                   <div style={{ width: 170 }}>
                     <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
                     <select
+                      className="cw-select"
                       value={ruleProvider}
                       onChange={(e: any) => setRuleProvider(e.target.value)}
-                      style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                     >
                       <option value="openai">OpenAI</option>
                       <option value="anthropic">Anthropic</option>
@@ -475,9 +475,10 @@ export function Settings() {
             <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
               <Heading level={4}>Active Pricing Catalog</Heading>
               <select
+                className="cw-select"
+                style={{ width: 200 }}
                 value={pricingProviderFilter}
                 onChange={(e: any) => setPricingProviderFilter(e.target.value)}
-                style={{ padding: '6px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
               >
                 <option value="all">All Providers</option>
                 <option value="openai">OpenAI</option>
@@ -491,16 +492,16 @@ export function Settings() {
               </select>
             </HStack>
 
-            <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+            <table className="cw-table">
               <thead>
-                <tr style={{ borderBottom: '1px solid var(--color-border)' }}>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Provider</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Model</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Input ($ / 1M)</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Cached ($ / 1M)</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Output ($ / 1M)</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Effective From</Text></th>
-                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Actions</Text></th>
+                <tr>
+                  <th>Provider</th>
+                  <th>Model</th>
+                  <th>Input ($ / 1M)</th>
+                  <th>Cached ($ / 1M)</th>
+                  <th>Output ($ / 1M)</th>
+                  <th>Effective From</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -546,33 +547,33 @@ export function Settings() {
             A chronological history of critical administrative and security actions within your organization.
           </Text>
 
-          <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+          <table className="cw-table">
             <thead>
-              <tr style={{ borderBottom: '1px solid var(--color-border)' }}>
-                <th style={{ padding: '12px 0' }}><Text type="supporting" weight="semibold">Timestamp</Text></th>
-                <th style={{ padding: '12px 0' }}><Text type="supporting" weight="semibold">Actor</Text></th>
-                <th style={{ padding: '12px 0' }}><Text type="supporting" weight="semibold">Action</Text></th>
-                <th style={{ padding: '12px 0' }}><Text type="supporting" weight="semibold">Target</Text></th>
-                <th style={{ padding: '12px 0' }}><Text type="supporting" weight="semibold">Metadata</Text></th>
+              <tr>
+                <th>Timestamp</th>
+                <th>Actor</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Metadata</th>
               </tr>
             </thead>
             <tbody>
               {auditLogs.map((log) => (
-                <tr key={log.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                  <td style={{ padding: '12px 0' }}>
+                <tr key={log.id}>
+                  <td>
                     <Text type="supporting">{new Date(log.created_at).toLocaleString()}</Text>
                   </td>
-                  <td style={{ padding: '12px 0' }}>
+                  <td>
                     <Text type="supporting">{log.actor_name} ({log.actor_email})</Text>
                   </td>
-                  <td style={{ padding: '12px 0' }}>
-                    <Text type="supporting" weight="semibold" style={{ color: 'var(--color-primary)' }}>{log.action}</Text>
+                  <td>
+                    <span className="cw-badge cw-badge--info">{log.action}</span>
                   </td>
-                  <td style={{ padding: '12px 0' }}>
+                  <td>
                     <Text type="supporting">{log.target_type}: {log.target_id}</Text>
                   </td>
-                  <td style={{ padding: '12px 0' }}>
-                    <pre style={{ margin: 0, fontSize: 11, background: '#f5f5f5', padding: 4, borderRadius: 4, maxWidth: 200, overflowX: 'auto' }}>
+                  <td>
+                    <pre className="cw-code-block" style={{ fontSize: 11, padding: '4px 8px', maxWidth: 240 }}>
                       {JSON.stringify(log.metadata)}
                     </pre>
                   </td>

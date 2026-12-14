@@ -63,12 +63,12 @@ export const Join = ({ token }: { token: string }) => {
   };
 
   return (
-    <div style={{ height: '100svh', width: '100vw', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--color-surface)' }}>
-      <Card style={{ width: 400 }}>
+    <div style={{ height: '100svh', width: '100vw', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--cw-bg)', padding: 16, boxSizing: 'border-box' }}>
+      <Card style={{ width: '100%', maxWidth: 420, boxShadow: 'var(--cw-shadow)' }}>
         {error ? (
           <VStack gap={4} padding={6}>
             <Heading level={3}>Invalid Invitation</Heading>
-            <Text type="body" style={{ color: 'red' }}>{error}</Text>
+            <Text type="body" style={{ color: 'var(--cw-red-text)' }}>{error}</Text>
             <Button variant="secondary" label="Go to Login" onClick={() => window.location.href = '/'} />
           </VStack>
         ) : !inviteData ? (
@@ -83,7 +83,7 @@ export const Join = ({ token }: { token: string }) => {
                 You have been invited to join an organization. Complete your profile to accept the invitation.
               </Text>
               
-              <div style={{ padding: 12, backgroundColor: 'var(--color-background-subtle)', borderRadius: 6 }}>
+              <div style={{ padding: 12, backgroundColor: 'var(--cw-surface-subtle)', border: '1px solid var(--cw-border)', borderRadius: 6 }}>
                 <Text type="supporting" color="secondary">Email Address</Text>
                 <Text type="body" weight="semibold">{inviteData.email}</Text>
               </div>

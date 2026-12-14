@@ -47,4 +47,33 @@ describe('NotificationService', () => {
       })
     );
   });
+
+  it('formats Discord embed payloads when sending to a discord channel', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('', { status: 204 }));
+
+    const result = await NotificationService.dispatch(
+      {
+        severity: 'critical',
+        title: 'Budget Exhausted',
+        message: 'Engineering reached 105% of monthly budget.',
+        teamName: 'Engineering',
+      },
+      [
+        {
+          name: '#finops-discord',
+          type: 'discord',
+          config: { url: 'https://discord.com/api/webhooks/123/abc' },
+          is_active: true,
+        },
+      ]
+    );
+
+    expect(result).toEqual({ sent: 1, failed: 0 });
+    const sentBody = JSON.parse(fetchSpy.mock.calls[0][1]!.body as string);
+    expect(sentBody.embeds).toHaveLength(1);
+    expect(sentBody.embeds[0].title).toBe('Budget Exhausted');
+    expect(sentBody.embeds[0].color).toBe(0xef4444);
+  });
 });

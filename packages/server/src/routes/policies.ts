@@ -37,8 +37,8 @@ policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_le
     if (!name || !type || !config) {
       return res.status(400).json({ error: 'name, type, and config are required' });
     }
-    if (!['slack', 'webhook', 'email'].includes(type)) {
-      return res.status(400).json({ error: 'Invalid channel type' });
+    if (!['slack', 'discord', 'webhook', 'email'].includes(type)) {
+      return res.status(400).json({ error: 'Invalid channel type. Supported: slack, discord, webhook, email' });
     }
 
     // Authorization: Team leads can only create channels for their own team

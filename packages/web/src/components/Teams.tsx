@@ -364,10 +364,10 @@ export function Teams() {
                 vAlign="center" 
                 style={{ 
                   padding: 12, 
-                  border: '1px solid var(--color-border)', 
-                  borderRadius: 6,
+                  border: selectedTeamId === t.id ? '1px solid var(--cw-accent)' : '1px solid var(--cw-border)', 
+                  borderRadius: 8,
                   cursor: 'pointer',
-                  backgroundColor: selectedTeamId === t.id ? 'var(--color-surface-hover, #f3f4f6)' : 'transparent'
+                  backgroundColor: selectedTeamId === t.id ? 'var(--cw-surface-subtle)' : 'transparent'
                 }}
                 onClick={() => fetchTeamDetails(t.id)}
               >
@@ -424,9 +424,9 @@ export function Teams() {
                     <div style={{ flex: 1 }}>
                       <Text type="supporting" weight="semibold" style={{marginBottom: 4}}>Select User</Text>
                       <select 
+                        className="cw-select"
                         value={selectedUserId} 
                         onChange={(e: any) => setSelectedUserId(e.target.value)}
-                        style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                       >
                         <option value="">-- Choose User --</option>
                         {allUsers.filter(u => !members.find(m => m.user_id === u.id)).map(u => (
@@ -437,9 +437,9 @@ export function Teams() {
                     <div style={{ width: 150 }}>
                       <Text type="supporting" weight="semibold" style={{marginBottom: 4}}>Role</Text>
                       <select 
+                        className="cw-select"
                         value={memberRole} 
                         onChange={(e: any) => setMemberRole(e.target.value)}
-                        style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                       >
                         <option value="team_member">Member</option>
                         <option value="team_lead">Lead</option>
@@ -462,10 +462,12 @@ export function Teams() {
               </HStack>
               
               {generatedKey && (
-                <div style={{ backgroundColor: 'var(--color-data-categorical-green, #10b98120)', padding: 16, borderRadius: 8, marginBottom: 24, border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
-                  <Text type="body" weight="semibold" style={{ color: 'var(--color-data-categorical-green, #10b981)' }}>Save this key now! It won't be shown again.</Text>
-                  <div style={{ marginTop: 8, padding: 8, backgroundColor: '#fff', color: '#111827', border: '1px solid var(--color-border)', borderRadius: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontFamily: 'monospace' }}>{generatedKey}</span>
+                <div className="cw-callout-success" style={{ marginBottom: 24 }}>
+                  <Text type="body" weight="semibold" style={{ color: 'var(--cw-accent-text)' }}>
+                    Save this key now! It won't be shown again.
+                  </Text>
+                  <div style={{ marginTop: 10, padding: '8px 12px', backgroundColor: 'var(--cw-surface)', color: 'var(--cw-text)', border: '1px solid var(--cw-border)', borderRadius: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                    <code style={{ fontFamily: 'monospace', fontSize: 13, wordBreak: 'break-all' }}>{generatedKey}</code>
                     <Button 
                       variant="secondary" 
                       label="Copy" 
@@ -540,9 +542,9 @@ export function Teams() {
                       <div style={{ flex: 1 }}>
                         <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Project (Optional)</Text>
                         <select
+                          className="cw-select"
                           value={newKeyProjectId}
                           onChange={(e: any) => setNewKeyProjectId(e.target.value)}
-                          style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                         >
                           <option value="">All Team Projects</option>
                           {projects.map((p) => (
@@ -571,10 +573,10 @@ export function Teams() {
                       <div style={{ width: 155 }}>
                         <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Expires (Optional)</Text>
                         <input
+                          className="cw-input"
                           type="date"
                           value={newKeyExpiresAt}
                           onChange={(e) => setNewKeyExpiresAt(e.target.value)}
-                          style={{ width: '100%', padding: '7px 10px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                         />
                       </div>
                       <Button type="submit" variant="secondary" label="Generate" />
@@ -656,9 +658,9 @@ export function Teams() {
                       <div style={{ width: 190 }}>
                         <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>When Exceeded</Text>
                         <select
+                          className="cw-select"
                           value={budgetEnforcementMode}
                           onChange={(e: any) => setBudgetEnforcementMode(e.target.value)}
-                          style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
                         >
                           <option value="alert">Alert Only (Soft)</option>
                           <option value="block">Block Requests (429)</option>

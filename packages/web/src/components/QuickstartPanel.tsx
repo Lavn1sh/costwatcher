@@ -82,7 +82,7 @@ res = client.chat.completions.create(
   };
 
   return (
-    <div style={{ border: '1px solid var(--color-border)', borderRadius: 8, padding: 16, marginTop: 12 }}>
+    <div style={{ border: '1px solid var(--cw-border)', borderRadius: 8, padding: 16, marginTop: 12, backgroundColor: 'var(--cw-surface)' }}>
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center">
           <Text type="body" weight="semibold">Connect Your App (Quickstart)</Text>
@@ -98,18 +98,7 @@ res = client.chat.completions.create(
             />
           ))}
         </HStack>
-        <pre
-          style={{
-            margin: 0,
-            padding: 12,
-            borderRadius: 6,
-            backgroundColor: 'var(--color-background-subtle, #111827)',
-            color: 'var(--color-text, #e5e7eb)',
-            fontSize: 12,
-            overflowX: 'auto',
-            lineHeight: 1.5,
-          }}
-        >
+        <pre className="cw-code-block">
           <code>{snippets[tab]}</code>
         </pre>
       </VStack>

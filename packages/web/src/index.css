@@ -1,20 +1,318 @@
-/* Theme-aware overrides for native HTML controls & code blocks in light and dark mode */
+/* CostWatcher Theme Tokens & UI Polish (Light & Dark Mode) */
 
+:root,
+[data-cw-theme="light"] {
+  color-scheme: light;
+  --cw-bg: #f8fafc;
+  --cw-surface: #ffffff;
+  --cw-surface-subtle: #f1f5f9;
+  --cw-surface-hover: #e2e8f0;
+  --cw-border: #e2e8f0;
+  --cw-text: #0f172a;
+  --cw-text-secondary: #475569;
+  --cw-code-bg: #0f172a;
+  --cw-code-text: #e2e8f0;
+  --cw-inline-code-bg: #f1f5f9;
+  --cw-inline-code-text: #0f172a;
+  --cw-accent: #10b981;
+  --cw-accent-soft: rgba(16, 185, 129, 0.12);
+  --cw-accent-text: #047857;
+  --cw-blue: #3b82f6;
+  --cw-blue-soft: rgba(59, 130, 246, 0.12);
+  --cw-blue-text: #1d4ed8;
+  --cw-amber: #f59e0b;
+  --cw-amber-soft: rgba(245, 158, 11, 0.14);
+  --cw-amber-text: #b45309;
+  --cw-red: #ef4444;
+  --cw-red-soft: rgba(239, 68, 68, 0.12);
+  --cw-red-text: #b91c1c;
+  --cw-tooltip-bg: #ffffff;
+  --cw-tooltip-text: #0f172a;
+  --cw-tooltip-border: #cbd5e1;
+  --cw-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --cw-focus-ring: 0 0 0 3px rgba(16, 185, 129, 0.25);
+}
+
+[data-cw-theme="dark"] {
+  color-scheme: dark;
+  --cw-bg: #0b0f19;
+  --cw-surface: #111827;
+  --cw-surface-subtle: #1e293b;
+  --cw-surface-hover: #283548;
+  --cw-border: #334155;
+  --cw-text: #f8fafc;
+  --cw-text-secondary: #94a3b8;
+  --cw-code-bg: #020617;
+  --cw-code-text: #e2e8f0;
+  --cw-inline-code-bg: #1e293b;
+  --cw-inline-code-text: #f1f5f9;
+  --cw-accent: #10b981;
+  --cw-accent-soft: rgba(16, 185, 129, 0.18);
+  --cw-accent-text: #34d399;
+  --cw-blue: #60a5fa;
+  --cw-blue-soft: rgba(96, 165, 250, 0.18);
+  --cw-blue-text: #93c5fd;
+  --cw-amber: #fbbf24;
+  --cw-amber-soft: rgba(251, 191, 36, 0.18);
+  --cw-amber-text: #fcd34d;
+  --cw-red: #f87171;
+  --cw-red-soft: rgba(248, 113, 113, 0.18);
+  --cw-red-text: #fca5a5;
+  --cw-tooltip-bg: #1e293b;
+  --cw-tooltip-text: #f8fafc;
+  --cw-tooltip-border: #475569;
+  --cw-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --cw-focus-ring: 0 0 0 3px rgba(52, 211, 153, 0.3);
+}
+
+body {
+  background-color: var(--cw-bg);
+  color: var(--cw-text);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Native HTML form controls: crisp contrast in both light & dark modes */
 select,
 input[type="text"],
 input[type="email"],
 input[type="password"],
-input[type="date"] {
-  color: var(--color-text, inherit);
-  background-color: var(--color-surface, transparent);
+input[type="date"],
+input[type="number"] {
+  color: var(--cw-text);
+  background-color: var(--cw-surface);
+  border: 1px solid var(--cw-border);
+  border-radius: 6px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+select:focus,
+input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
+input[type="date"]:focus,
+input[type="number"]:focus {
+  outline: none;
+  border-color: var(--cw-accent);
+  box-shadow: var(--cw-focus-ring);
 }
 
 select option {
-  color: var(--color-text, #111827);
-  background-color: var(--color-surface, #ffffff);
+  color: var(--cw-text);
+  background-color: var(--cw-surface);
 }
 
-pre,
-code {
-  color: var(--color-text, inherit);
+input::placeholder {
+  color: var(--cw-text-secondary);
+  opacity: 0.85;
+}
+
+/* Reusable CostWatcher UI primitives */
+.cw-select {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--cw-text);
+  background-color: var(--cw-surface);
+  border: 1px solid var(--cw-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.cw-input {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--cw-text);
+  background-color: var(--cw-surface);
+  border: 1px solid var(--cw-border);
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+
+.cw-table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+
+.cw-table thead tr {
+  background-color: var(--cw-surface-subtle);
+  border-bottom: 1px solid var(--cw-border);
+}
+
+.cw-table th {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--cw-text-secondary);
+}
+
+.cw-table tbody tr {
+  border-bottom: 1px solid var(--cw-border);
+  transition: background-color 0.12s ease;
+}
+
+.cw-table tbody tr:hover {
+  background-color: var(--cw-surface-subtle);
+}
+
+.cw-table td {
+  padding: 10px 12px;
+  color: var(--cw-text);
+  font-size: 13.5px;
+}
+
+.cw-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.cw-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.cw-badge--success {
+  background-color: var(--cw-accent-soft);
+  color: var(--cw-accent-text);
+}
+
+.cw-badge--info {
+  background-color: var(--cw-blue-soft);
+  color: var(--cw-blue-text);
+}
+
+.cw-badge--warning {
+  background-color: var(--cw-amber-soft);
+  color: var(--cw-amber-text);
+}
+
+.cw-badge--danger {
+  background-color: var(--cw-red-soft);
+  color: var(--cw-red-text);
+}
+
+.cw-badge--neutral {
+  background-color: var(--cw-surface-subtle);
+  color: var(--cw-text);
+  border: 1px solid var(--cw-border);
+}
+
+.cw-code-block {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background-color: var(--cw-code-bg);
+  color: var(--cw-code-text);
+  border: 1px solid var(--cw-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.cw-inline-code {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background-color: var(--cw-inline-code-bg);
+  color: var(--cw-inline-code-text);
+  border: 1px solid var(--cw-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.cw-callout-success {
+  background-color: var(--cw-accent-soft);
+  border: 1px solid var(--cw-accent);
+  color: var(--cw-text);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.cw-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10b981, #3b82f6);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.cw-logo-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cw-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.cw-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 20px;
+}
+
+@keyframes cw-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.cw-live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #10b981;
+  animation: cw-pulse 1.5s infinite;
+}
+
+/* Recharts dark-mode contrast fixes */
+.recharts-cartesian-axis-tick-value,
+.recharts-text {
+  fill: var(--cw-text-secondary) !important;
+}
+
+.recharts-legend-item-text {
+  color: var(--cw-text) !important;
+}
+
+.recharts-default-tooltip {
+  background-color: var(--cw-tooltip-bg) !important;
+  border-color: var(--cw-tooltip-border) !important;
+  color: var(--cw-tooltip-text) !important;
+  border-radius: 8px !important;
+  box-shadow: var(--cw-shadow) !important;
+}
+
+.recharts-tooltip-label,
+.recharts-tooltip-item {
+  color: var(--cw-tooltip-text) !important;
 }

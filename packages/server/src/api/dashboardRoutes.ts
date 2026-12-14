@@ -416,49 +416,107 @@ dashboardRoutes.get('/export/csv', async (req, res) => {
 dashboardRoutes.get('/export/pdf', async (req, res) => {
   try {
     const orgId = req.user!.orgId;
-    const scopedUserId = isOrgAdmin(req.user!.role) ? undefined : req.user!.id;
+    const isAdmin = isOrgAdmin(req.user!.role);
+    const scopedUserId = isAdmin ? undefined : req.user!.id;
+    const requestedTeamId = isAdmin ? (req.query.team_id as string | undefined) : undefined;
 
     const totalParams: any[] = [orgId];
-    const totalScope = scopedUserId ? (totalParams.push(scopedUserId), ` AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)`) : '';
+    let totalScope = '';
+    if (scopedUserId) {
+      totalParams.push(scopedUserId);
+      totalScope = ` AND d.team_id IN (SELECT team_id FROM team_members WHERE user_id = $${totalParams.length})`;
+    } else if (requestedTeamId) {
+      totalParams.push(requestedTeamId);
+      totalScope = ` AND d.team_id = $${totalParams.length}`;
+    }
 
-    // Fetch current-month data for the PDF
-    const [totalRes, modelsRes, teamsRes, forecastRes] = await Promise.all([
+    const alertParams: any[] = [orgId];
+    let alertScope = '';
+    if (scopedUserId) {
+      alertParams.push(scopedUserId);
+      alertScope = ` AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $${alertParams.length})`;
+    } else if (requestedTeamId) {
+      alertParams.push(requestedTeamId);
+      alertScope = ` AND team_id = $${alertParams.length}`;
+    }
+
+    // Fetch rich current-month executive metrics for the PDF
+    const [orgRes, totalRes, modelsRes, providersRes, teamsRes, alertsRes, forecastRes] = await Promise.all([
+      db.query('SELECT name FROM organizations WHERE id = $1', [orgId]),
       db.query(
-        `SELECT SUM(total_cost) as cost, SUM(request_count) as reqs
-         FROM daily_team_cost
-         WHERE org_id = $1 AND date >= date_trunc('month', current_date)::date ${totalScope}`,
+        `SELECT COALESCE(SUM(d.total_cost), 0) as cost,
+                COALESCE(SUM(d.request_count), 0) as reqs,
+                COALESCE(SUM(d.cache_hits), 0) as cache_hits
+         FROM daily_team_cost d
+         WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date ${totalScope}`,
         totalParams
       ),
       db.query(
-        `SELECT model, SUM(total_cost) as cost, SUM(request_count) as request_count
-         FROM daily_team_cost
-         WHERE org_id = $1 AND date >= date_trunc('month', current_date)::date ${totalScope}
-         GROUP BY model ORDER BY cost DESC LIMIT 5`,
+        `SELECT d.model, SUM(d.total_cost) as cost, SUM(d.request_count) as request_count
+         FROM daily_team_cost d
+         WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date ${totalScope}
+         GROUP BY d.model ORDER BY cost DESC LIMIT 8`,
         totalParams
       ),
-      scopedUserId
-        ? Promise.resolve({ rows: [] })
-        : db.query(
-            `SELECT t.name as team_name, SUM(d.total_cost) as cost, SUM(d.request_count) as request_count
-             FROM daily_team_cost d JOIN teams t ON d.team_id = t.id
-             WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date
-             GROUP BY t.name ORDER BY cost DESC LIMIT 5`,
-            [orgId]
-          ),
-      ForecastingService.getMonthForecast(orgId, undefined, scopedUserId)
+      db.query(
+        `SELECT p.display_name as provider_name, SUM(d.total_cost) as cost, SUM(d.request_count) as request_count
+         FROM daily_team_cost d
+         JOIN providers p ON d.provider_id = p.id
+         WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date ${totalScope}
+         GROUP BY p.id, p.display_name ORDER BY cost DESC`,
+        totalParams
+      ),
+      db.query(
+        `SELECT t.name as team_name,
+                COALESCE(SUM(d.total_cost), 0) as cost,
+                COALESCE(SUM(d.request_count), 0) as request_count,
+                MAX(b.amount) as budget_amount
+         FROM daily_team_cost d
+         JOIN teams t ON d.team_id = t.id
+         LEFT JOIN budgets b ON b.team_id = t.id AND b.month = date_trunc('month', current_date)::date
+         WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date ${totalScope}
+         GROUP BY t.id, t.name
+         ORDER BY cost DESC
+         LIMIT 8`,
+        totalParams
+      ),
+      db.query(
+        `SELECT severity, title, status, created_at
+         FROM alerts
+         WHERE org_id = $1 AND status IN ('open', 'acknowledged') ${alertScope}
+         ORDER BY created_at DESC
+         LIMIT 5`,
+        alertParams
+      ),
+      ForecastingService.getMonthForecast(orgId, requestedTeamId, scopedUserId),
     ]);
 
+    const totalRequests = parseInt(totalRes.rows[0]?.reqs || '0', 10);
+    const cacheHits = parseInt(totalRes.rows[0]?.cache_hits || '0', 10);
+    const periodLabel = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const scopeLabel = requestedTeamId
+      ? (teamsRes.rows[0]?.team_name || 'Selected Team')
+      : isAdmin
+        ? 'Organization-Wide'
+        : 'Assigned Teams';
+
     const reportData = {
+      organizationName: orgRes.rows[0]?.name || 'CostWatcher Organization',
+      scopeLabel,
+      periodLabel,
       totalSpend: parseFloat(totalRes.rows[0]?.cost || '0'),
-      totalRequests: parseInt(totalRes.rows[0]?.reqs || '0', 10),
+      totalRequests,
+      cacheHitRate: totalRequests > 0 ? (cacheHits / totalRequests) * 100 : 0,
       topModels: modelsRes.rows,
+      providers: providersRes.rows,
       topTeams: teamsRes.rows,
-      forecastedSpend: forecastRes.projectedTotal
+      activeAlerts: alertsRes.rows,
+      forecastedSpend: forecastRes.projectedTotal,
     };
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'attachment; filename="costwatcher-report.pdf"');
-    
+    res.setHeader('Content-Disposition', 'attachment; filename="costwatcher-finops-report.pdf"');
+
     ReportService.generatePDF(res, reportData);
   } catch (err) {
     console.error(err);
