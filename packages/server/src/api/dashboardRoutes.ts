@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/client';
 import { requireAuth } from '../middleware/auth';
-import { AuthService } from '../services/auth.service';
+import { AuthService, AuthUser } from '../services/auth.service';
 import { ForecastingService } from '../services/forecasting.service';
 import { ReportService } from '../services/report.service';
 import { RealtimeService } from '../services/realtime.service';
@@ -23,7 +23,7 @@ dashboardRoutes.get('/stream', async (req, res) => {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  let user;
+  let user: AuthUser;
   try {
     user = AuthService.verifyToken(rawToken);
   } catch {

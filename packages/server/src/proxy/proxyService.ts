@@ -293,11 +293,14 @@ export class ProxyService {
         headers['x-goog-api-key'] = realKey;
       }
 
-      // Prepare outbound body: pass raw Buffer for multipart/binary, or JSON (with stream usage injection)
-      let outboundBody: string | Uint8Array | undefined;
+      // Prepare outbound body: pass raw bytes for multipart/binary, or JSON (with stream usage injection)
+      let outboundBody: BodyInit | undefined;
       if (!['GET', 'HEAD'].includes(req.method)) {
         if (isRawBody) {
-          outboundBody = req.body as Buffer;
+          const rawBuf = req.body as Buffer;
+          const copy = new Uint8Array(new ArrayBuffer(rawBuf.byteLength));
+          copy.set(rawBuf);
+          outboundBody = copy;
         } else if (jsonBody) {
           let payloadToSend = jsonBody;
           const injectStreamUsage = process.env.PROXY_INJECT_STREAM_USAGE !== 'false';

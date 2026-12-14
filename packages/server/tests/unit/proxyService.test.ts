@@ -1,4 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('../../src/jobs/queue', () => ({
+  connection: {
+    get: vi.fn(),
+    set: vi.fn(),
+    del: vi.fn(),
+    incr: vi.fn(),
+    expire: vi.fn(),
+    quit: vi.fn(),
+    on: vi.fn(),
+  },
+  ingestionQueue: {
+    add: vi.fn().mockResolvedValue({}),
+  },
+}));
+
 import { ProxyService } from '../../src/proxy/proxyService';
 import { ProxyConfigCache } from '../../src/proxy/proxyCache';
 import { EncryptionService } from '../../src/services/encryption.service';

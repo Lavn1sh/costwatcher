@@ -31,13 +31,13 @@ function ensureSubscriber() {
   if (subscriber) return;
   const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
   subscriber = new Redis(redisUrl, { maxRetriesPerRequest: null });
-  subscriber.on('error', (err) => {
+  subscriber.on('error', (err: Error) => {
     console.error('[RealtimeService] Redis subscriber error:', err.message);
   });
-  subscriber.subscribe(CHANNEL).catch((err) => {
+  subscriber.subscribe(CHANNEL).catch((err: Error) => {
     console.error('[RealtimeService] Failed to subscribe to Redis channel:', err.message);
   });
-  subscriber.on('message', (channel, message) => {
+  subscriber.on('message', (channel: string, message: string) => {
     if (channel !== CHANNEL) return;
     try {
       const payload = JSON.parse(message) as LiveUsageEventPayload;

@@ -8,9 +8,10 @@ import { CostCalculator } from '../pricing/costCalculator';
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 export const connection = new Redis(redisUrl, {
   maxRetriesPerRequest: null, // Required by bullmq
+  lazyConnect: Boolean(process.env.VITEST),
 });
 
-connection.on('error', (err) => {
+connection.on('error', (err: Error) => {
   console.error('[Redis] Connection error:', err.message);
 });
 
