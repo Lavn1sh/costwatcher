@@ -51,7 +51,7 @@ describe('NotificationService', () => {
   it('formats Discord embed payloads when sending to a discord channel', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response('', { status: 204 }));
+      .mockResolvedValue(new Response(null, { status: 204 }));
 
     const result = await NotificationService.dispatch(
       {
