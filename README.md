@@ -76,11 +76,11 @@ Detailed documentation is available in the `docs/` folder:
 7. Start the development servers: `npm run dev`
 
 ### Demoing the App
-To quickly see the app in action with realistic data and simulated anomalies:
+To populate a complete multi-team, multi-role **Acme Corp** demo organization (8 users across `org_owner`, `org_admin`, `team_lead`, and `team_member` roles, 4 teams, scoped proxy keys, budgets, policies, 30 days of multi-provider telemetry, and live anomaly/budget alerts):
 ```bash
-npx tsx packages/server/seed-demo.ts
+npm run db:seed:demo --workspace=@costwatcher/server
 ```
-This script generates 30 days of baseline usage across 3 teams and triggers an immediate anomaly alert for the Engineering team. Log into `http://localhost:5173` to see the results!
+All demo accounts use password `password123` (e.g., `owner@acme.com`, `admin@acme.com`, `eng.lead@acme.com`, `product.lead@acme.com`, `alice@acme.com`, `claire@acme.com`). The script prints the full role matrix and team proxy keys when finished. Log in at `http://localhost:5173` to explore!
 
 ---
 

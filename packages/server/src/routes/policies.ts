@@ -32,10 +32,23 @@ policiesRouter.get('/channels', async (req, res) => {
 policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
     const { name, type, config, team_id } = req.body;
-    
+    if (!name || !type || !config) {
+      return res.status(400).json({ error: 'name, type, and config are required' });
+    }
+    if (!['slack', 'webhook', 'email'].includes(type)) {
+      return res.status(400).json({ error: 'Invalid channel type' });
+    }
+
     // Authorization: Team leads can only create channels for their own team
-    if (req.user!.role === 'team_lead' && team_id !== req.user!.teamId) {
+    if (req.user!.role === 'team_lead' && (!team_id || team_id !== req.user!.teamId)) {
       return res.status(403).json({ error: 'Team leads can only create channels for their own team' });
+    }
+
+    if (team_id) {
+      const teamCheck = await db.query('SELECT 1 FROM teams WHERE id = $1 AND org_id = $2', [team_id, req.user!.orgId]);
+      if (teamCheck.rowCount === 0) {
+        return res.status(404).json({ error: 'Team not found in organization' });
+      }
     }
 
     const result = await db.query(
@@ -106,13 +119,26 @@ policiesRouter.get('/', async (req, res) => {
 });
 
 policiesRouter.post('/', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+  const { name, condition_type, condition_value, severity, team_id, channel_ids } = req.body;
+
+  if (!name || !condition_type || !condition_value) {
+    return res.status(400).json({ error: 'name, condition_type, and condition_value are required' });
+  }
+
+  if (req.user!.role === 'team_lead' && (!team_id || team_id !== req.user!.teamId)) {
+    return res.status(403).json({ error: 'Team leads can only create policies for their own team' });
+  }
+
   const client = await db.getClient();
   try {
     await client.query('BEGIN');
-    const { name, condition_type, condition_value, severity, team_id, channel_ids } = req.body;
 
-    if (req.user!.role === 'team_lead' && team_id !== req.user!.teamId) {
-      return res.status(403).json({ error: 'Team leads can only create policies for their own team' });
+    if (team_id) {
+      const teamCheck = await client.query('SELECT 1 FROM teams WHERE id = $1 AND org_id = $2', [team_id, req.user!.orgId]);
+      if (teamCheck.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Team not found in organization' });
+      }
     }
 
     const policyRes = await client.query(
@@ -125,8 +151,17 @@ policiesRouter.post('/', requireRole(['org_owner', 'org_admin', 'team_lead']), a
     const policy = policyRes.rows[0];
 
     if (Array.isArray(channel_ids) && channel_ids.length > 0) {
+      // Verify every channel belongs to this organization before attaching
+      const validChannelsRes = await client.query(
+        `SELECT id FROM notification_channels WHERE id = ANY($1::uuid[]) AND org_id = $2`,
+        [channel_ids, req.user!.orgId]
+      );
+      if (validChannelsRes.rows.length !== channel_ids.length) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'One or more notification channels do not belong to your organization' });
+      }
+
       for (const channelId of channel_ids) {
-        // Basic check to ensure channel belongs to org (foreign key logic will handle rest if cascading)
         await client.query(
           `INSERT INTO policy_channels (policy_id, channel_id) VALUES ($1, $2)`,
           [policy.id, channelId]

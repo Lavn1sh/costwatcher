@@ -4,6 +4,7 @@ import { PricingRule } from '../shared/types';
 export class PricingService {
   /**
    * Get the active pricing rule for a given provider, model, and date.
+   * Falls back to longest prefix match for dated model snapshots (e.g. gpt-4o-2024-08-06 -> gpt-4o).
    */
   async getActiveRule(providerName: string, model: string, targetDate: Date = new Date()): Promise<PricingRule | null> {
     const result = await db.query(`
@@ -11,10 +12,10 @@ export class PricingService {
       FROM pricing_rules pr
       JOIN providers p ON pr.provider_id = p.id
       WHERE p.name = $1 
-        AND pr.model = $2
+        AND (pr.model = $2 OR $2 LIKE pr.model || '-%')
         AND pr.effective_from <= $3
         AND (pr.effective_to IS NULL OR pr.effective_to > $3)
-      ORDER BY pr.effective_from DESC
+      ORDER BY (pr.model = $2) DESC, length(pr.model) DESC, pr.effective_from DESC
       LIMIT 1
     `, [providerName, model, targetDate]);
 

@@ -1,21 +1,40 @@
 import { Request, Response } from 'express';
 import { KeyResolver } from './keyResolver';
+import { ProxyConfigCache } from './proxyCache';
 import crypto from 'crypto';
-import { db } from '../db/client';
 import { ingestionQueue } from '../jobs/queue';
 import { EncryptionService } from '../services/encryption.service';
 import { CacheService } from '../services/cache.service';
 
+function isBinaryContentType(contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  return (
+    ct.startsWith('audio/') ||
+    ct.startsWith('image/') ||
+    ct.startsWith('video/') ||
+    ct.includes('application/octet-stream') ||
+    ct.includes('application/pdf')
+  );
+}
+
+function mergeUsageFields(target: Record<string, any> | null, incoming: Record<string, any>): Record<string, any> {
+  const merged: Record<string, any> = { ...(target || {}) };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v !== undefined && v !== null && (v !== 0 || merged[k] === undefined)) {
+      merged[k] = v;
+    }
+  }
+  return merged;
+}
+
 export class ProxyService {
-  constructor(
-    private keyResolver: KeyResolver
-  ) {}
+  constructor(private keyResolver: KeyResolver) {}
 
   async handleRequest(req: Request, res: Response, providerName: string) {
     const startTime = Date.now();
     const apiKey = req.header('X-CostWatcher-Key');
     const endUserId = req.header('X-CostWatcher-End-User') || null;
-    
+
     // Extract tags
     const tags: Record<string, string> = {};
     for (const [key, value] of Object.entries(req.headers)) {
@@ -24,12 +43,12 @@ export class ProxyService {
         tags[tagKey] = value;
       }
     }
-    
+
     if (!apiKey) {
       return res.status(401).json({ error: 'Missing X-CostWatcher-Key' });
     }
 
-    // Hash the key to look it up
+    // Hash the key to look it up (Redis-cached)
     const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
     const resolved = await this.keyResolver.resolveKey(keyHash);
 
@@ -37,111 +56,130 @@ export class ProxyService {
       return res.status(401).json({ error: 'Invalid or inactive API Key' });
     }
 
-    // Budget Enforcement: Block if spend >= budget
-    try {
-      const budgetRes = await db.query(
-        `SELECT b.amount as budget, COALESCE(SUM(d.total_cost), 0) as spend
-         FROM budgets b
-         LEFT JOIN daily_team_cost d ON d.team_id = b.team_id AND date_trunc('month', d.date) = b.month
-         WHERE b.team_id = $1 AND b.month = date_trunc('month', now())::date
-         GROUP BY b.amount`,
-         [resolved.team_id]
-      );
+    // Determine target URL, preserving query strings and normalizing version prefixes
+    const queryIndex = req.originalUrl.indexOf('?');
+    const queryString = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : '';
+    const strippedPath = req.path.replace(new RegExp(`^/${providerName}`), '') || '/';
 
-      if (budgetRes.rows.length > 0) {
-        const budget = Number(budgetRes.rows[0].budget);
-        const spend = Number(budgetRes.rows[0].spend);
-        if (spend >= budget) {
-          return res.status(429).json({ error: 'Budget Exhausted. Request blocked by CostWatcher.' });
-        }
-      }
-    } catch (err) {
-      console.error('Error checking budget:', err);
-      // Fail open on DB error for budget check to avoid breaking critical proxy flow
-    }
-
-    // Cache Settings Lookup
-    let cacheEnabled = false;
-    let cacheTtl = 3600;
-    try {
-      if (resolved.team_id) {
-        const teamRes = await db.query('SELECT cache_enabled, cache_ttl_seconds FROM teams WHERE id = $1', [resolved.team_id]);
-        if (teamRes.rows.length > 0) {
-          cacheEnabled = teamRes.rows[0].cache_enabled;
-          cacheTtl = teamRes.rows[0].cache_ttl_seconds;
-        }
-      }
-    } catch (err) {
-      console.error('Error fetching cache settings:', err);
-    }
-
-    // Attempt Cache Hit
-    let cacheHash: string | null = null;
-    if (cacheEnabled && req.body && req.body.messages) {
-      cacheHash = CacheService.generateHash(resolved.team_id, req.body.model, req.body.messages, req.body.temperature);
-      const cachedResponse = await CacheService.get(cacheHash);
-      if (cachedResponse) {
-        res.status(200).json(cachedResponse);
-        
-        // Asynchronously queue usage event via BullMQ
-        ingestionQueue.add('usage_event', {
-          resolvedKey: resolved,
-          providerName,
-          endpoint: req.path,
-          responseBody: cachedResponse,
-          statusCode: 200,
-          latencyMs: Date.now() - startTime,
-          endUserId,
-          tags,
-          isCacheHit: true
-        }).catch(err => console.error('Failed to enqueue ingestion:', err));
-        
-        return; // Early return on Cache Hit
-      }
-    }
-
-    // Determine target URL
-    let targetUrl = null;
-    let realKey = null;
-
+    let targetUrl: string | null = null;
     if (providerName === 'openai') {
-      targetUrl = `https://api.openai.com${req.path.replace('/openai', '')}`;
+      const normalizedPath =
+        strippedPath.startsWith('/v1/') || strippedPath === '/v1'
+          ? strippedPath
+          : `/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
+      targetUrl = `https://api.openai.com${normalizedPath}${queryString}`;
     } else if (providerName === 'anthropic') {
-      targetUrl = `https://api.anthropic.com${req.path.replace('/anthropic', '')}`;
+      const normalizedPath =
+        strippedPath.startsWith('/v1/') || strippedPath === '/v1'
+          ? strippedPath
+          : `/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
+      targetUrl = `https://api.anthropic.com${normalizedPath}${queryString}`;
     } else if (providerName === 'gemini') {
-      targetUrl = `https://generativelanguage.googleapis.com${req.path.replace('/gemini', '')}`;
+      targetUrl = `https://generativelanguage.googleapis.com${strippedPath}${queryString}`;
     } else if (providerName === 'groq') {
-      targetUrl = `https://api.groq.com${req.path.replace('/groq', '')}`;
+      const normalizedPath = strippedPath.startsWith('/openai/v1/')
+        ? strippedPath
+        : strippedPath.startsWith('/v1/')
+          ? `/openai${strippedPath}`
+          : `/openai/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
+      targetUrl = `https://api.groq.com${normalizedPath}${queryString}`;
     }
 
     if (!targetUrl) {
       return res.status(404).json({ error: 'Provider not supported' });
     }
 
-    try {
-      // Dynamic Key Lookup
-      // Order of precedence: team-specific key, then org-wide key
-      const keyRes = await db.query(
-        `SELECT encrypted_key FROM provider_keys 
-         WHERE org_id = $1 AND provider = $2 AND (team_id = $3 OR team_id IS NULL)
-         ORDER BY team_id NULLS LAST LIMIT 1`,
-        [resolved.org_id, providerName, resolved.team_id]
-      );
-      
-      if (keyRes.rows.length === 0) {
-        return res.status(500).json({ error: `No ${providerName} integration configured for this organization.` });
-      }
+    // Fetch budget status, cache settings, and encrypted provider key in parallel via Redis hot-path cache
+    let budgetState = { hasBudget: false, budget: 0, spend: 0, enforcementMode: 'alert' as 'alert' | 'block' };
+    let cacheSettings = { cacheEnabled: false, cacheTtlSeconds: 3600 };
+    let encryptedKey: string | null = null;
 
-      realKey = EncryptionService.decrypt(keyRes.rows[0].encrypted_key);
+    try {
+      const [bState, cSettings, encKey] = await Promise.all([
+        ProxyConfigCache.getTeamBudgetState(resolved.team_id).catch((err) => {
+          console.error('Error checking budget (failing open):', err);
+          return budgetState;
+        }),
+        ProxyConfigCache.getTeamCacheSettings(resolved.team_id).catch((err) => {
+          console.error('Error fetching cache settings:', err);
+          return cacheSettings;
+        }),
+        ProxyConfigCache.getEncryptedProviderKey(resolved.org_id, resolved.team_id, providerName),
+      ]);
+      budgetState = bState;
+      cacheSettings = cSettings;
+      encryptedKey = encKey;
     } catch (err) {
-      console.error('Error fetching dynamic provider key', err);
+      console.error('Error fetching proxy config:', err);
       return res.status(500).json({ error: 'Internal Server Error fetching provider key' });
     }
 
+    // Budget Enforcement: soft-warn ('alert') or hard-block ('block') if spend >= budget
+    if (budgetState.hasBudget && budgetState.budget > 0 && budgetState.spend >= budgetState.budget) {
+      if (budgetState.enforcementMode === 'block') {
+        return res.status(429).json({ error: 'Budget Exhausted. Request blocked by CostWatcher.' });
+      }
+      res.setHeader('X-CostWatcher-Budget-Warning', 'exceeded');
+    }
+
+    const isRawBody = Buffer.isBuffer(req.body);
+    const jsonBody: Record<string, any> | null =
+      !isRawBody && req.body && typeof req.body === 'object' ? req.body : null;
+    const isStreaming = Boolean(jsonBody?.stream);
+
+    // Attempt Prompt Cache Hit (JSON chat/generate requests only, never streaming)
+    let cacheHash: string | null = null;
+    if (cacheSettings.cacheEnabled && !isStreaming && jsonBody && (jsonBody.messages || jsonBody.contents)) {
+      cacheHash = CacheService.generateHash({
+        teamId: resolved.team_id,
+        providerName,
+        endpoint: req.path,
+        body: jsonBody,
+      });
+      const cachedResponse = await CacheService.get(cacheHash);
+      if (cachedResponse) {
+        res.setHeader('X-CostWatcher-Cache', 'HIT');
+        res.status(200).json(cachedResponse);
+
+        ingestionQueue
+          .add('usage_event', {
+            resolvedKey: resolved,
+            providerName,
+            endpoint: req.path,
+            responseBody: cachedResponse,
+            requestModel: jsonBody.model,
+            statusCode: 200,
+            latencyMs: Date.now() - startTime,
+            endUserId,
+            tags,
+            isCacheHit: true,
+          })
+          .catch((err) => console.error('Failed to enqueue ingestion:', err));
+
+        return;
+      }
+    }
+
+    if (!encryptedKey) {
+      return res.status(500).json({ error: `No ${providerName} integration configured for this organization.` });
+    }
+
+    let realKey: string;
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json'
-      };
+      realKey = EncryptionService.decrypt(encryptedKey);
+    } catch (err) {
+      console.error('Error decrypting provider key:', err);
+      return res.status(500).json({ error: 'Internal Server Error decrypting provider key' });
+    }
+
+    try {
+      const incomingContentType = req.header('content-type');
+      const headers: Record<string, string> = {};
+      if (incomingContentType) {
+        headers['Content-Type'] = incomingContentType;
+      } else if (!['GET', 'HEAD'].includes(req.method)) {
+        headers['Content-Type'] = 'application/json';
+      }
 
       if (providerName === 'openai' || providerName === 'groq') {
         headers['Authorization'] = `Bearer ${realKey}`;
@@ -152,39 +190,168 @@ export class ProxyService {
         headers['x-goog-api-key'] = realKey;
       }
 
+      // Prepare outbound body: pass raw Buffer for multipart/binary, or JSON (with stream usage injection)
+      let outboundBody: string | Uint8Array | undefined;
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        if (isRawBody) {
+          outboundBody = req.body as Buffer;
+        } else if (jsonBody) {
+          let payloadToSend = jsonBody;
+          const injectStreamUsage = process.env.PROXY_INJECT_STREAM_USAGE !== 'false';
+          if (
+            injectStreamUsage &&
+            isStreaming &&
+            (providerName === 'openai' || providerName === 'groq') &&
+            strippedPath.includes('chat/completions') &&
+            jsonBody.stream_options?.include_usage === undefined
+          ) {
+            payloadToSend = {
+              ...jsonBody,
+              stream_options: { ...(jsonBody.stream_options || {}), include_usage: true },
+            };
+          }
+          outboundBody = JSON.stringify(payloadToSend);
+        }
+      }
+
       // Forward request
       const providerRes = await fetch(targetUrl, {
         method: req.method,
         headers,
-        body: ['GET', 'HEAD'].includes(req.method) ? undefined : JSON.stringify(req.body)
+        body: outboundBody,
       });
 
-      const responseBody = await providerRes.json();
-      const latencyMs = Date.now() - startTime;
+      const contentType = providerRes.headers.get('content-type') || '';
+      const providerRequestId =
+        providerRes.headers.get('x-request-id') || providerRes.headers.get('request-id') || null;
 
-      // Send response back to client immediately
-      res.status(providerRes.status).json(responseBody);
+      // 1. Streaming SSE response passthrough + incremental usage extraction
+      if (contentType.includes('text/event-stream') && providerRes.body) {
+        res.status(providerRes.status);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
 
-      if (cacheEnabled && cacheHash && providerRes.status === 200) {
-        CacheService.set(cacheHash, responseBody, cacheTtl).catch(err => console.error('Failed to set cache', err));
+        const decoder = new TextDecoder();
+        let sseBuffer = '';
+        let streamedModel: string = jsonBody?.model || 'unknown';
+        let streamedUsage: Record<string, any> | null = null;
+
+        for await (const chunk of providerRes.body as unknown as AsyncIterable<Uint8Array>) {
+          res.write(chunk);
+          sseBuffer += decoder.decode(chunk, { stream: true });
+          const lines = sseBuffer.split('\n');
+          sseBuffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(payload);
+              if (parsed.model) streamedModel = parsed.model;
+              if (parsed.message?.model) streamedModel = parsed.message.model;
+              if (parsed.usage) streamedUsage = mergeUsageFields(streamedUsage, parsed.usage);
+              if (parsed.message?.usage) streamedUsage = mergeUsageFields(streamedUsage, parsed.message.usage);
+              if (parsed.usageMetadata) streamedUsage = mergeUsageFields(streamedUsage, parsed.usageMetadata);
+            } catch {
+              // Ignore non-JSON SSE keepalive/comment frames
+            }
+          }
+        }
+        res.end();
+
+        const latencyMs = Date.now() - startTime;
+        const syntheticBody =
+          providerName === 'gemini'
+            ? { modelVersion: streamedModel, usageMetadata: streamedUsage }
+            : { model: streamedModel, usage: streamedUsage };
+
+        ingestionQueue
+          .add('usage_event', {
+            resolvedKey: resolved,
+            providerName,
+            endpoint: req.path,
+            responseBody: syntheticBody,
+            requestModel: jsonBody?.model,
+            providerRequestId,
+            statusCode: providerRes.status,
+            latencyMs,
+            endUserId,
+            tags,
+            isCacheHit: false,
+          })
+          .catch((err) => console.error('Failed to enqueue ingestion:', err));
+        return;
       }
 
-      // Asynchronously queue usage event via BullMQ
-      ingestionQueue.add('usage_event', {
-        resolvedKey: resolved,
-        providerName,
-        endpoint: req.path,
-        responseBody,
-        statusCode: providerRes.status,
-        latencyMs,
-        endUserId,
-        tags,
-        isCacheHit: false
-      }).catch(err => console.error('Failed to enqueue ingestion:', err));
+      // 2. Binary response passthrough (TTS audio, generated images, files)
+      if (isBinaryContentType(contentType)) {
+        const buf = Buffer.from(await providerRes.arrayBuffer());
+        const latencyMs = Date.now() - startTime;
+        res.setHeader('Content-Type', contentType);
+        res.status(providerRes.status).send(buf);
 
+        ingestionQueue
+          .add('usage_event', {
+            resolvedKey: resolved,
+            providerName,
+            endpoint: req.path,
+            responseBody: {},
+            requestModel: jsonBody?.model,
+            providerRequestId,
+            statusCode: providerRes.status,
+            latencyMs,
+            endUserId,
+            tags,
+            isCacheHit: false,
+          })
+          .catch((err) => console.error('Failed to enqueue ingestion:', err));
+        return;
+      }
+
+      // 3. JSON / text response
+      const rawText = await providerRes.text();
+      const latencyMs = Date.now() - startTime;
+      let responseBody: any = null;
+      try {
+        responseBody = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        responseBody = null;
+      }
+
+      if (responseBody !== null) {
+        res.status(providerRes.status).json(responseBody);
+      } else {
+        if (contentType) res.setHeader('Content-Type', contentType);
+        res.status(providerRes.status).send(rawText);
+      }
+
+      if (cacheSettings.cacheEnabled && cacheHash && responseBody && providerRes.status === 200) {
+        CacheService.set(cacheHash, responseBody, cacheSettings.cacheTtlSeconds).catch((err) =>
+          console.error('Failed to set cache', err)
+        );
+      }
+
+      ingestionQueue
+        .add('usage_event', {
+          resolvedKey: resolved,
+          providerName,
+          endpoint: req.path,
+          responseBody: responseBody || {},
+          requestModel: jsonBody?.model,
+          providerRequestId: providerRequestId || responseBody?.id || null,
+          statusCode: providerRes.status,
+          latencyMs,
+          endUserId,
+          tags,
+          isCacheHit: false,
+        })
+        .catch((err) => console.error('Failed to enqueue ingestion:', err));
     } catch (err) {
       console.error('Proxy error:', err);
-      res.status(502).json({ error: 'Error connecting to provider' });
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Error connecting to provider' });
+      }
     }
   }
 }

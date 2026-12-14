@@ -8,28 +8,57 @@ export const dashboardRoutes = Router();
 
 dashboardRoutes.use(requireAuth);
 
+const isOrgAdmin = (role: string) => role === 'org_admin' || role === 'org_owner';
+
 const getTeamScope = (req: any, params: any[], prefix = 'd') => {
-  if (req.user.role !== 'org_admin' && req.user.role !== 'org_owner' && req.user.teamId) {
-    params.push(req.user.teamId);
+  if (!isOrgAdmin(req.user.role)) {
+    params.push(req.user.id);
+    return ` AND ${prefix}.team_id IN (SELECT team_id FROM team_members WHERE user_id = $${params.length})`;
+  }
+  if (req.query?.team_id) {
+    params.push(req.query.team_id);
     return ` AND ${prefix}.team_id = $${params.length}`;
   }
   return '';
+};
+
+const getDateRangeClause = (range: string | undefined, column = 'd.date'): string => {
+  switch (range) {
+    case 'this_month':
+      return ` AND ${column} >= date_trunc('month', current_date)::date`;
+    case 'last_month':
+      return ` AND ${column} >= (date_trunc('month', current_date) - interval '1 month')::date AND ${column} < date_trunc('month', current_date)::date`;
+    case 'last_3_months':
+      return ` AND ${column} >= (current_date - interval '90 days')::date`;
+    case 'all_time':
+      return '';
+    default:
+      return ` AND ${column} >= (current_date - interval '30 days')::date`;
+  }
+};
+
+const escapeCsvField = (value: unknown): string => {
+  const str = String(value ?? '');
+  const sanitized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${sanitized.replace(/"/g, '""')}"`;
 };
 
 // GET /api/v1/dashboard/cost-over-time
 dashboardRoutes.get('/cost-over-time', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
+    const range = req.query.range as string | undefined;
     let query = `
       SELECT date, SUM(total_cost) as total_cost, SUM(request_count) as request_count, SUM(cache_hits) as cache_hits
       FROM daily_team_cost d
       WHERE d.org_id = $1
     `;
     query += getTeamScope(req, params);
-    query += ` GROUP BY date ORDER BY date ASC LIMIT 30`;
+    query += getDateRangeClause(range, 'd.date');
+    query += ` GROUP BY date ORDER BY date ASC`;
 
     const result = await db.query(query, params);
-    res.json({ data: { series: result.rows }, error: null, meta: {} });
+    res.json({ data: { series: result.rows }, error: null, meta: { range: range || 'last_30_days' } });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: { message: 'Internal Server Error' } });
@@ -40,17 +69,43 @@ dashboardRoutes.get('/cost-over-time', async (req, res) => {
 dashboardRoutes.get('/cost-breakdown', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
-    let query = `
-      SELECT t.name, SUM(d.total_cost) as total_cost
-      FROM daily_team_cost d
-      JOIN teams t ON d.team_id = t.id
-      WHERE d.org_id = $1
-    `;
-    query += getTeamScope(req, params);
-    query += ` GROUP BY t.id, t.name ORDER BY total_cost DESC`;
+    const range = req.query.range as string | undefined;
+    const dimension = (req.query.dimension as string) || 'team';
+
+    let query: string;
+    if (dimension === 'provider') {
+      query = `
+        SELECT p.display_name as name, SUM(d.total_cost) as total_cost
+        FROM daily_team_cost d
+        JOIN providers p ON d.provider_id = p.id
+        WHERE d.org_id = $1
+      `;
+      query += getTeamScope(req, params);
+      query += getDateRangeClause(range, 'd.date');
+      query += ` GROUP BY p.id, p.display_name ORDER BY total_cost DESC`;
+    } else if (dimension === 'model') {
+      query = `
+        SELECT d.model as name, SUM(d.total_cost) as total_cost
+        FROM daily_team_cost d
+        WHERE d.org_id = $1
+      `;
+      query += getTeamScope(req, params);
+      query += getDateRangeClause(range, 'd.date');
+      query += ` GROUP BY d.model ORDER BY total_cost DESC`;
+    } else {
+      query = `
+        SELECT t.name, SUM(d.total_cost) as total_cost
+        FROM daily_team_cost d
+        JOIN teams t ON d.team_id = t.id
+        WHERE d.org_id = $1
+      `;
+      query += getTeamScope(req, params);
+      query += getDateRangeClause(range, 'd.date');
+      query += ` GROUP BY t.id, t.name ORDER BY total_cost DESC`;
+    }
 
     const result = await db.query(query, params);
-    res.json({ data: { dimension: 'team', items: result.rows }, error: null, meta: {} });
+    res.json({ data: { dimension, items: result.rows }, error: null, meta: { range: range || 'last_30_days' } });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: { message: 'Internal Server Error' } });
@@ -61,18 +116,15 @@ dashboardRoutes.get('/cost-breakdown', async (req, res) => {
 dashboardRoutes.get('/top-users', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
+    const range = req.query.range as string | undefined;
     let query = `
       SELECT d.tag_value as end_user_id, t.name as team_name, COALESCE(SUM(d.total_cost), 0) as cost, SUM(d.request_count) as requests
       FROM daily_tag_cost d
       JOIN teams t ON d.team_id = t.id
-      WHERE t.org_id = $1 AND d.tag_key = 'user' AND d.date >= (now() - interval '30 days')
+      WHERE t.org_id = $1 AND d.tag_key = 'user'
     `;
-    
-    if (req.user!.role !== 'org_admin' && req.user!.role !== 'org_owner' && req.user!.teamId) {
-      params.push(req.user!.teamId);
-      query += ` AND d.team_id = $${params.length}`;
-    }
-    
+    query += getTeamScope(req, params, 'd');
+    query += getDateRangeClause(range, 'd.date');
     query += ` GROUP BY end_user_id, t.name ORDER BY cost DESC LIMIT 10`;
 
     const result = await db.query(query, params);
@@ -87,12 +139,14 @@ dashboardRoutes.get('/top-users', async (req, res) => {
 dashboardRoutes.get('/tags', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
+    const range = req.query.range as string | undefined;
     let query = `
       SELECT tag_key, tag_value, SUM(total_cost) as total_cost, SUM(request_count) as request_count
       FROM daily_tag_cost d
       WHERE d.org_id = $1
     `;
     query += getTeamScope(req, params, 'd');
+    query += getDateRangeClause(range, 'd.date');
     
     // Optional filter by tag_key
     if (req.query.tag_key) {
@@ -115,7 +169,8 @@ dashboardRoutes.get('/budget-status', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
     let query = `
-      SELECT b.month, b.amount as budget_amount, b.team_id, t.name as team_name,
+      SELECT b.id, b.month, b.amount as budget_amount, b.alert_threshold_pct, b.enforcement_mode,
+             b.team_id, t.name as team_name,
              COALESCE(SUM(d.total_cost), 0) as current_spend
       FROM budgets b
       JOIN teams t ON b.team_id = t.id
@@ -123,27 +178,28 @@ dashboardRoutes.get('/budget-status', async (req, res) => {
       WHERE t.org_id = $1 AND b.month = date_trunc('month', now())::date
     `;
     query += getTeamScope(req, params, 'b');
-    query += ` GROUP BY b.month, b.amount, b.team_id, t.name`;
+    query += ` GROUP BY b.id, b.month, b.amount, b.alert_threshold_pct, b.enforcement_mode, b.team_id, t.name ORDER BY t.name ASC`;
 
     const result = await db.query(query, params);
     
     // Add forecasting
     const now = new Date();
-    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    const currentDay = now.getDate();
+    const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    const currentDay = Math.max(1, now.getUTCDate());
     
     const budgets = result.rows.map(row => {
       const currentSpend = Number(row.current_spend);
       const budgetAmount = Number(row.budget_amount);
-      const dailyAverage = currentDay > 0 ? currentSpend / currentDay : 0;
+      const dailyAverage = currentSpend / currentDay;
       const forecastedSpend = dailyAverage * daysInMonth;
       
       return {
         ...row,
         current_spend: currentSpend,
         budget_amount: budgetAmount,
+        utilization_pct: budgetAmount > 0 ? (currentSpend / budgetAmount) * 100 : 0,
         forecasted_spend: forecastedSpend,
-        forecast_percentage: (forecastedSpend / budgetAmount) * 100
+        forecast_percentage: budgetAmount > 0 ? (forecastedSpend / budgetAmount) * 100 : 0
       };
     });
 
@@ -154,14 +210,78 @@ dashboardRoutes.get('/budget-status', async (req, res) => {
   }
 });
 
-// GET /api/v1/teams
+// GET /api/v1/dashboard/usage-events (paginated recent request log)
+dashboardRoutes.get('/usage-events', async (req, res) => {
+  try {
+    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '25', 10) || 25));
+    const offset = Math.max(0, parseInt((req.query.offset as string) || '0', 10) || 0);
+    const range = req.query.range as string | undefined;
+    const provider = req.query.provider as string | undefined;
+    const model = req.query.model as string | undefined;
+
+    const params: any[] = [req.user!.orgId];
+    let whereClause = `WHERE ue.org_id = $1`;
+    whereClause += getTeamScope(req, params, 'ue');
+    whereClause += getDateRangeClause(range, 'ue.created_at::date');
+
+    if (provider) {
+      params.push(provider);
+      whereClause += ` AND p.name = $${params.length}`;
+    }
+    if (model) {
+      params.push(model);
+      whereClause += ` AND ue.model = $${params.length}`;
+    }
+
+    const countQuery = `
+      SELECT COUNT(*)::int as total
+      FROM usage_events ue
+      JOIN providers p ON ue.provider_id = p.id
+      ${whereClause}
+    `;
+
+    const dataParams = [...params, limit, offset];
+    const dataQuery = `
+      SELECT ue.id, ue.created_at, t.name as team_name, p.name as provider_name, p.display_name as provider_display_name,
+             ue.model, ue.endpoint, ue.input_units, ue.output_units, ue.status_code, ue.latency_ms,
+             ue.end_user_id, ue.tags, COALESCE(cr.total_cost, 0) as total_cost
+      FROM usage_events ue
+      JOIN teams t ON ue.team_id = t.id
+      JOIN providers p ON ue.provider_id = p.id
+      LEFT JOIN cost_records cr ON cr.usage_event_id = ue.id
+      ${whereClause}
+      ORDER BY ue.created_at DESC
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+    `;
+
+    const [countRes, eventsRes] = await Promise.all([
+      db.query(countQuery, params),
+      db.query(dataQuery, dataParams),
+    ]);
+
+    res.json({
+      data: { events: eventsRes.rows },
+      error: null,
+      meta: {
+        total: countRes.rows[0]?.total || 0,
+        limit,
+        offset,
+      },
+    });
+  } catch (err) {
+    console.error('Error fetching usage events:', err);
+    res.status(500).json({ error: { message: 'Internal Server Error' } });
+  }
+});
+
+// GET /api/v1/dashboard/teams
 dashboardRoutes.get('/teams', async (req, res) => {
   try {
     const params: any[] = [req.user!.orgId];
     let query = `SELECT id, name, slug FROM teams WHERE org_id = $1`;
-    if (req.user!.role !== 'org_admin' && req.user!.teamId) {
-      params.push(req.user!.teamId);
-      query += ` AND id = $${params.length}`;
+    if (!isOrgAdmin(req.user!.role)) {
+      params.push(req.user!.id);
+      query += ` AND id IN (SELECT team_id FROM team_members WHERE user_id = $${params.length})`;
     }
 
     const result = await db.query(query, params);
@@ -184,6 +304,7 @@ dashboardRoutes.get('/export/csv', async (req, res) => {
       WHERE d.org_id = $1
     `;
     query += getTeamScope(req, params);
+    query += getDateRangeClause(req.query.range as string | undefined, 'd.date');
     query += ` ORDER BY d.date DESC, t.name ASC`;
 
     const result = await db.query(query, params);
@@ -199,10 +320,10 @@ dashboardRoutes.get('/export/csv', async (req, res) => {
       headers.join(','),
       ...rows.map(row => 
         [
-          row.date.toISOString().split('T')[0],
-          `"${row.team_name}"`,
-          `"${row.provider_name}"`,
-          `"${row.model}"`,
+          new Date(row.date).toISOString().split('T')[0],
+          escapeCsvField(row.team_name),
+          escapeCsvField(row.provider_name),
+          escapeCsvField(row.model),
           row.total_cost,
           row.request_count
         ].join(',')
@@ -222,30 +343,43 @@ dashboardRoutes.get('/export/csv', async (req, res) => {
 dashboardRoutes.get('/export/pdf', async (req, res) => {
   try {
     const orgId = req.user!.orgId;
-    const teamId = (req.user!.role !== 'org_admin' && req.user!.role !== 'org_owner') ? req.user!.teamId : undefined;
+    const scopedUserId = isOrgAdmin(req.user!.role) ? undefined : req.user!.id;
 
-    // Fetch data for the PDF
+    const totalParams: any[] = [orgId];
+    const totalScope = scopedUserId ? (totalParams.push(scopedUserId), ` AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $2)`) : '';
+
+    // Fetch current-month data for the PDF
     const [totalRes, modelsRes, teamsRes, forecastRes] = await Promise.all([
       db.query(
-        `SELECT SUM(total_cost) as cost, SUM(request_count) as reqs FROM daily_team_cost WHERE org_id = $1 ${teamId ? 'AND team_id = $2' : ''}`, 
-        teamId ? [orgId, teamId] : [orgId]
+        `SELECT SUM(total_cost) as cost, SUM(request_count) as reqs
+         FROM daily_team_cost
+         WHERE org_id = $1 AND date >= date_trunc('month', current_date)::date ${totalScope}`,
+        totalParams
       ),
       db.query(
-        `SELECT model, SUM(total_cost) as cost, SUM(request_count) as request_count FROM daily_team_cost WHERE org_id = $1 ${teamId ? 'AND team_id = $2' : ''} GROUP BY model ORDER BY cost DESC LIMIT 5`,
-        teamId ? [orgId, teamId] : [orgId]
+        `SELECT model, SUM(total_cost) as cost, SUM(request_count) as request_count
+         FROM daily_team_cost
+         WHERE org_id = $1 AND date >= date_trunc('month', current_date)::date ${totalScope}
+         GROUP BY model ORDER BY cost DESC LIMIT 5`,
+        totalParams
       ),
-      db.query(
-        `SELECT t.name as team_name, SUM(d.total_cost) as cost, SUM(d.request_count) as request_count FROM daily_team_cost d JOIN teams t ON d.team_id = t.id WHERE d.org_id = $1 GROUP BY t.name ORDER BY cost DESC LIMIT 5`,
-        [orgId]
-      ),
-      ForecastingService.getMonthForecast(orgId, teamId)
+      scopedUserId
+        ? Promise.resolve({ rows: [] })
+        : db.query(
+            `SELECT t.name as team_name, SUM(d.total_cost) as cost, SUM(d.request_count) as request_count
+             FROM daily_team_cost d JOIN teams t ON d.team_id = t.id
+             WHERE d.org_id = $1 AND d.date >= date_trunc('month', current_date)::date
+             GROUP BY t.name ORDER BY cost DESC LIMIT 5`,
+            [orgId]
+          ),
+      ForecastingService.getMonthForecast(orgId, undefined, scopedUserId)
     ]);
 
     const reportData = {
       totalSpend: parseFloat(totalRes.rows[0]?.cost || '0'),
-      totalRequests: parseInt(totalRes.rows[0]?.reqs || '0'),
+      totalRequests: parseInt(totalRes.rows[0]?.reqs || '0', 10),
       topModels: modelsRes.rows,
-      topTeams: teamId ? [] : teamsRes.rows,
+      topTeams: teamsRes.rows,
       forecastedSpend: forecastRes.projectedTotal
     };
 
@@ -261,8 +395,9 @@ dashboardRoutes.get('/export/pdf', async (req, res) => {
 
 dashboardRoutes.get('/forecast', async (req, res) => {
   try {
-    const teamId = (req.user!.role !== 'org_admin' && req.user!.role !== 'org_owner') ? req.user!.teamId : undefined;
-    const forecastData = await ForecastingService.getMonthForecast(req.user!.orgId, teamId);
+    const scopedUserId = isOrgAdmin(req.user!.role) ? undefined : req.user!.id;
+    const requestedTeamId = isOrgAdmin(req.user!.role) ? (req.query.team_id as string | undefined) : undefined;
+    const forecastData = await ForecastingService.getMonthForecast(req.user!.orgId, requestedTeamId, scopedUserId);
     res.json({ data: forecastData });
   } catch (err) {
     console.error('Forecast fetch error:', err);

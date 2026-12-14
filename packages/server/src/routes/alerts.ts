@@ -6,28 +6,36 @@ import { db } from '../db/client';
 const router = Router();
 router.use(requireAuth);
 
-// Helper to check team isolation for alerts
-const checkAlertAccess = async (req: any, alertId: string) => {
-  if (req.user.role === 'org_admin') return true;
+const isOrgAdmin = (role: string) => role === 'org_owner' || role === 'org_admin';
 
-  const result = await db.query('SELECT team_id FROM alerts WHERE id = $1', [alertId]);
+// Helper to check org + team isolation for alerts
+const checkAlertAccess = async (req: any, alertId: string) => {
+  const result = await db.query('SELECT org_id, team_id FROM alerts WHERE id = $1', [alertId]);
   if (result.rows.length === 0) return false;
 
-  return result.rows[0].team_id === req.user.teamId;
+  const alert = result.rows[0];
+  if (alert.org_id !== req.user.orgId) return false;
+
+  if (isOrgAdmin(req.user.role)) return true;
+
+  const memberRes = await db.query(
+    'SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2',
+    [alert.team_id, req.user.id]
+  );
+  return (memberRes.rowCount ?? 0) > 0 || alert.team_id === req.user.teamId;
 };
 
 // GET /api/v1/alerts
 router.get('/', async (req, res) => {
   try {
     const orgId = req.user!.orgId;
-    let teamId = req.query.teamId as string | undefined;
+    const teamId = req.query.teamId as string | undefined;
 
-    // Force team filtering for non-admins
-    if (req.user!.role !== 'org_admin') {
-      teamId = req.user!.teamId;
-    }
+    // Force team isolation for non-admins (scoped via team_members, never leaking org-wide)
+    const alerts = isOrgAdmin(req.user!.role)
+      ? await AlertingService.getAlerts(orgId, teamId)
+      : await AlertingService.getAlerts(orgId, undefined, req.user!.id);
 
-    const alerts = await AlertingService.getAlerts(orgId, teamId);
     res.json({ data: alerts, meta: {} });
   } catch (error) {
     console.error('Error fetching alerts:', error);
@@ -36,7 +44,7 @@ router.get('/', async (req, res) => {
 });
 
 // POST /api/v1/alerts/:id/acknowledge
-router.post('/:id/acknowledge', requireRole(['org_admin', 'team_lead']), async (req, res) => {
+router.post('/:id/acknowledge', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -45,7 +53,7 @@ router.post('/:id/acknowledge', requireRole(['org_admin', 'team_lead']), async (
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const alert = await AlertingService.acknowledgeAlert(id);
+    const alert = await AlertingService.acknowledgeAlert(id, req.user!.orgId);
     if (!alert) {
       return res.status(404).json({ error: 'Alert not found or already acknowledged' });
     }
@@ -58,7 +66,7 @@ router.post('/:id/acknowledge', requireRole(['org_admin', 'team_lead']), async (
 });
 
 // POST /api/v1/alerts/:id/resolve
-router.post('/:id/resolve', requireRole(['org_admin', 'team_lead']), async (req, res) => {
+router.post('/:id/resolve', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -67,7 +75,7 @@ router.post('/:id/resolve', requireRole(['org_admin', 'team_lead']), async (req,
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const alert = await AlertingService.resolveAlert(id);
+    const alert = await AlertingService.resolveAlert(id, req.user!.orgId);
     if (!alert) {
       return res.status(404).json({ error: 'Alert not found or already resolved' });
     }

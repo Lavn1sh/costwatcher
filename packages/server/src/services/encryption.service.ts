@@ -1,10 +1,21 @@
 import crypto from 'crypto';
 
 const ALGORITHM = 'aes-256-gcm';
-// In a real app, this should be a strong 32-byte hex string in the environment.
-// For development, we fallback to a deterministic hash of a dummy secret if not provided.
-const ENCRYPTION_KEY_HEX = process.env.ENCRYPTION_KEY || crypto.createHash('sha256').update('costwatcher_dummy_encryption_key_2026').digest('hex');
-const KEY_BUFFER = Buffer.from(ENCRYPTION_KEY_HEX, 'hex');
+
+function getKeyBuffer(): Buffer {
+  const raw = process.env.ENCRYPTION_KEY;
+  if (!raw) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('FATAL: ENCRYPTION_KEY must be configured in production to protect provider API keys.');
+    }
+    return crypto.createHash('sha256').update('costwatcher_dev_encryption_key_do_not_use_in_prod').digest();
+  }
+  // Accept a 64-character hex string directly, or derive a 32-byte key from a passphrase
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, 'hex');
+  }
+  return crypto.createHash('sha256').update(raw).digest();
+}
 
 export class EncryptionService {
   /**
@@ -12,7 +23,7 @@ export class EncryptionService {
    */
   static encrypt(text: string): string {
     const iv = crypto.randomBytes(12); // GCM standard is 12 bytes
-    const cipher = crypto.createCipheriv(ALGORITHM, KEY_BUFFER, iv);
+    const cipher = crypto.createCipheriv(ALGORITHM, getKeyBuffer(), iv);
     
     let encrypted = cipher.update(text, 'utf8', 'hex');
     encrypted += cipher.final('hex');
@@ -36,7 +47,7 @@ export class EncryptionService {
     const authTag = Buffer.from(parts[1], 'hex');
     const encryptedData = parts[2];
 
-    const decipher = crypto.createDecipheriv(ALGORITHM, KEY_BUFFER, iv);
+    const decipher = crypto.createDecipheriv(ALGORITHM, getKeyBuffer(), iv);
     decipher.setAuthTag(authTag);
 
     let decrypted = decipher.update(encryptedData, 'hex', 'utf8');

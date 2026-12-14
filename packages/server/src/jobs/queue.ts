@@ -1,3 +1,4 @@
+import '../config/env';
 import { Queue, Worker } from 'bullmq';
 import Redis from 'ioredis';
 import { IngestionService, IngestionEvent } from '../ingestion/ingestionService';
@@ -7,6 +8,10 @@ import { CostCalculator } from '../pricing/costCalculator';
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 export const connection = new Redis(redisUrl, {
   maxRetriesPerRequest: null, // Required by bullmq
+});
+
+connection.on('error', (err) => {
+  console.error('[Redis] Connection error:', err.message);
 });
 
 // Setup Queue
@@ -34,4 +39,13 @@ export function initIngestionWorker() {
   ingestionWorker.on('failed', (job, err) => {
     console.error(`Job ${job?.id} failed:`, err);
   });
+}
+
+export async function closeIngestionQueue(): Promise<void> {
+  if (ingestionWorker) {
+    await ingestionWorker.close();
+    ingestionWorker = null;
+  }
+  await ingestionQueue.close();
+  await connection.quit().catch(() => {});
 }

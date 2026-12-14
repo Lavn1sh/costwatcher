@@ -1,12 +1,13 @@
+import './config/env';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import path from 'path';
 import { startAnomalyDetector } from './jobs/anomaly-detector';
 import { startBudgetMonitor } from './jobs/budget-monitor';
 import { startPolicyEngine } from './jobs/policy-engine';
 import { startEfficiencyRecommender } from './jobs/efficiency-recommender';
-import { initIngestionWorker, connection as redisConnection } from './jobs/queue';
+import { initIngestionWorker, closeIngestionQueue, connection as redisConnection } from './jobs/queue';
+import { db } from './db/client';
 import pinoHttp from 'pino-http';
 import { logger } from './utils/logger';
 import rateLimit from 'express-rate-limit';
@@ -21,8 +22,8 @@ import { proxyRouter } from './routes/proxy';
 import { invitationsRouter } from './routes/invitations';
 import { providersRouter } from './routes/providers';
 import { policiesRouter } from './routes/policies';
-
-dotenv.config({ path: '../../.env' });
+import { budgetsRouter } from './routes/budgets';
+import { pricingRouter } from './routes/pricing';
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -37,11 +38,22 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 app.use(cors({
-  origin: process.env.NODE_ENV === 'production' && process.env.FRONTEND_URL 
-    ? process.env.FRONTEND_URL 
-    : '*',
+  origin: process.env.NODE_ENV === 'production' && process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL
+    : true,
+  credentials: true,
 }));
-app.use(express.json());
+
+const proxyMaxBodySize = process.env.PROXY_MAX_BODY_SIZE || '25mb';
+const apiJsonParser = express.json({ limit: '1mb' });
+const proxyJsonParser = express.json({ limit: proxyMaxBodySize });
+const proxyRawParser = express.raw({
+  type: (req) => {
+    const ct = (req.headers['content-type'] || '').toLowerCase();
+    return ct.length > 0 && !ct.includes('application/json');
+  },
+  limit: proxyMaxBodySize,
+});
 app.use(pinoHttp({ 
   logger,
   serializers: {
@@ -89,44 +101,126 @@ const proxyLimiter = rateLimit({
   validate: { ip: false, xForwardedForHeader: false }
 });
 
-app.use(globalLimiter);
-
-// Register Routes
-app.use('/api/v1/auth', authLimiter, authRouter);
-app.use('/api/v1/dashboard', dashboardRoutes);
-app.use('/api/v1/alerts', alertsRouter);
-app.use('/api/v1/teams', teamsRouter);
-app.use('/api/v1/org', orgRouter);
-app.use('/api/v1/invites', invitationsRouter);
-app.use('/api/v1/providers', providersRouter);
-app.use('/api/v1/policies', policiesRouter);
-
-// Register Proxy Routes (Notice no v1/auth required here since keys are verified internally)
-app.use('/proxy', proxyLimiter, proxyRouter);
-
-// Start background jobs
-startAnomalyDetector();
-startBudgetMonitor();
-startPolicyEngine();
-startEfficiencyRecommender();
-initIngestionWorker();
-
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
+// Health & Readiness checks (unthrottled so orchestrators / load balancers never get 429)
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', uptime_seconds: Math.floor(process.uptime()) });
 });
 
-// Global Error Handler
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.get('/ready', async (_req, res) => {
+  const checks: { postgres: string; redis: string } = { postgres: 'unknown', redis: 'unknown' };
+  let healthy = true;
+
+  try {
+    await db.query('SELECT 1');
+    checks.postgres = 'ok';
+  } catch (err: any) {
+    checks.postgres = err?.message || 'error';
+    healthy = false;
+  }
+
+  try {
+    const pong = await redisConnection.ping();
+    checks.redis = pong === 'PONG' ? 'ok' : String(pong);
+    if (pong !== 'PONG') healthy = false;
+  } catch (err: any) {
+    checks.redis = err?.message || 'error';
+    healthy = false;
+  }
+
+  res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'ready' : 'not_ready',
+    checks,
+  });
+});
+
+// Register API Routes (globalLimiter + 1mb JSON limit scoped to /api so it doesn't throttle /proxy)
+app.use('/api/v1/auth', apiJsonParser, authLimiter, authRouter);
+app.use('/api/v1/dashboard', apiJsonParser, globalLimiter, dashboardRoutes);
+app.use('/api/v1/alerts', apiJsonParser, globalLimiter, alertsRouter);
+app.use('/api/v1/teams', apiJsonParser, globalLimiter, teamsRouter);
+app.use('/api/v1/org', apiJsonParser, globalLimiter, orgRouter);
+app.use('/api/v1/invites', apiJsonParser, globalLimiter, invitationsRouter);
+app.use('/api/v1/providers', apiJsonParser, globalLimiter, providersRouter);
+app.use('/api/v1/policies', apiJsonParser, globalLimiter, policiesRouter);
+app.use('/api/v1/budgets', apiJsonParser, globalLimiter, budgetsRouter);
+app.use('/api/v1/pricing-rules', apiJsonParser, globalLimiter, pricingRouter);
+
+// Register Proxy Routes (large payload limit + binary/multipart passthrough + dedicated proxyLimiter)
+app.use('/proxy', proxyLimiter, proxyJsonParser, proxyRawParser, proxyRouter);
+
+// Return JSON 404 for unknown API or proxy routes instead of falling through to index.html
+app.use(['/api', '/proxy'], (_req, res) => {
+  res.status(404).json({ error: 'Not Found' });
+});
+
+// Start background jobs
+const stopJobs = [
+  startAnomalyDetector(),
+  startBudgetMonitor(),
+  startPolicyEngine(),
+  startEfficiencyRecommender(),
+];
+initIngestionWorker();
+
+// Serve static frontend in production
+app.use(express.static(path.join(__dirname, '../../web/dist')));
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(__dirname, '../../web/dist/index.html'));
+});
+
+// Global Error Handler (must be registered last)
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Payload Too Large' });
+  }
   logger.error({ err }, 'Unhandled Express Error');
   res.status(500).json({ error: 'Internal Server Error' });
 });
 
-// Serve static frontend in production
-app.use(express.static(path.join(__dirname, '../../web/dist')));
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '../../web/dist/index.html'));
-});
-
-app.listen(port, () => {
+const server = app.listen(port, () => {
   logger.info(`CostWatcher server running on port ${port}`);
 });
+
+let isShuttingDown = false;
+async function gracefulShutdown(signal: string) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  logger.info({ signal }, 'Received shutdown signal, draining connections...');
+
+  const forceExitTimer = setTimeout(() => {
+    logger.error('Graceful shutdown timed out after 15s, forcing exit.');
+    process.exit(1);
+  }, 15000);
+  forceExitTimer.unref();
+
+  try {
+    // 1. Stop scheduling new background jobs
+    for (const stop of stopJobs) {
+      try {
+        stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Stop accepting new HTTP requests and wait for in-flight responses
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+
+    // 3. Drain BullMQ ingestion worker, queue, and Redis
+    await closeIngestionQueue();
+
+    // 4. Close Postgres connection pool
+    await db.close();
+
+    logger.info('Graceful shutdown complete.');
+    process.exit(0);
+  } catch (err) {
+    logger.error({ err }, 'Error during graceful shutdown');
+    process.exit(1);
+  }
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));

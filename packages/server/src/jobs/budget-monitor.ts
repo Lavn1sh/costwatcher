@@ -3,12 +3,12 @@ import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
 
 /**
- * Runs daily at midnight.
+ * Runs hourly.
  * Checks team spending against their monthly budgets.
- * Emits warnings at 80% and critical alerts at 100%.
+ * Emits warnings at the configured threshold (default 80%) and critical alerts at 100%.
  */
 export const startBudgetMonitor = () => {
-  cron.schedule('0 0 * * *', async () => {
+  const task = cron.schedule('0 * * * *', async () => {
     console.log('[Job:BudgetMonitor] Running budget checks...');
     try {
       await runBudgetCheck();
@@ -16,34 +16,11 @@ export const startBudgetMonitor = () => {
       console.error('[Job:BudgetMonitor] Error running budget checks:', err);
     }
   });
+  return () => task.stop();
 };
 
 async function runBudgetCheck() {
-  // Get all budgets for the current month, and sum up the daily_team_cost for that team in the current month
   const query = `
-    WITH current_month_costs AS (
-      SELECT
-        org_id,
-        team_id,
-        SUM(total_cost) as total_spend
-      FROM daily_team_cost
-      WHERE date_trunc('month', date) = date_trunc('month', now())
-      GROUP BY org_id, team_id
-    )
-    SELECT
-      b.org_id,
-      b.team_id,
-      b.amount as budget_amount,
-      b.alert_threshold_pct,
-      COALESCE(c.total_spend, 0) as current_spend
-    FROM budgets b
-    LEFT JOIN current_month_costs c ON b.team_id = c.team_id
-    WHERE b.month = date_trunc('month', now())::date;
-  `;
-
-  // Wait, budgets table might not have org_id. Let's check schema.
-  // Actually, budgets table only has team_id. We can join teams to get org_id.
-  const correctedQuery = `
     WITH current_month_costs AS (
       SELECT
         team_id,
@@ -64,13 +41,15 @@ async function runBudgetCheck() {
     WHERE b.month = date_trunc('month', now())::date;
   `;
 
-  const result = await db.query(correctedQuery);
+  const result = await db.query(query);
   const budgets = result.rows;
 
   for (const b of budgets) {
     const spend = parseFloat(b.current_spend);
     const amount = parseFloat(b.budget_amount);
     const thresholdPct = parseInt(b.alert_threshold_pct, 10);
+
+    if (!Number.isFinite(amount) || amount <= 0) continue;
 
     const usagePct = (spend / amount) * 100;
 

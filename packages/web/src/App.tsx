@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral';
 import { AppShell } from '@astryxdesign/core/AppShell';
@@ -30,6 +30,7 @@ import {
 } from 'recharts';
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { ToastProvider, useToast } from './contexts/ToastContext';
 import { Login } from './components/Login';
 import { Join } from './components/Join';
 import { Teams } from './components/Teams';
@@ -71,40 +72,141 @@ function CustomCard({ title, children, description, badgeValue, badgePositive }:
   );
 }
 
+const TIME_RANGE_MAP: Record<string, string> = {
+  'This Month': 'this_month',
+  'Last Month': 'last_month',
+  'Last 3 Months': 'last_3_months',
+  'All Time': 'all_time',
+};
+
+const NAV_PATHS: Record<string, string> = {
+  Dashboard: '/',
+  Teams: '/teams',
+  Alerts: '/alerts',
+  Policies: '/policies',
+  Users: '/users',
+  Settings: '/settings',
+};
+
+function navFromPath(pathname: string): string {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  const entry = Object.entries(NAV_PATHS).find(([, path]) => path === clean);
+  return entry ? entry[0] : 'Dashboard';
+}
+
+function formatAlertDetails(alert: any): string {
+  if (alert.message) return alert.message;
+  const details = alert.details;
+  if (!details) return '';
+  if (typeof details === 'string') return details;
+  if (details.message) return details.message;
+  if (alert.type === 'anomaly') {
+    const cur = Number(details.current_cost || 0).toFixed(2);
+    const mean = Number(details.historical_mean || 0).toFixed(2);
+    return `Current ${details.interval || '15m'} spend ($${cur}) exceeded historical baseline ($${mean}) for ${details.provider_name || 'provider'}.`;
+  }
+  if (alert.type === 'budget_warning' || alert.type === 'budget_critical') {
+    const spend = Number(details.current_spend || 0).toFixed(2);
+    const budget = Number(details.budget_amount || 0).toFixed(2);
+    return `Team spend is $${spend} of $${budget} (${details.usage_percentage}% used).`;
+  }
+  return JSON.stringify(details);
+}
+
 // --- DASHBOARD LAYOUT ---
 
 function DashboardApp() {
   const { user, token, logout, isLoading } = useAuth();
-  const [activeNav, setActiveNav] = useState('Dashboard');
+  const toast = useToast();
+  const [activeNav, setActiveNavState] = useState(() => navFromPath(window.location.pathname));
   const [timeRange, setTimeRange] = useState('This Month');
   const [mode, setMode] = useState<'light' | 'dark'>('light');
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const setActiveNav = (nav: string) => {
+    setActiveNavState(nav);
+    const nextPath = NAV_PATHS[nav] || '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ nav }, '', nextPath);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => setActiveNavState(navFromPath(window.location.pathname));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const [costTrendData, setCostTrendData] = useState<any[]>([]);
   const [alertsData, setAlertsData] = useState<any[]>([]);
   const [topUsersData, setTopUsersData] = useState<any[]>([]);
   const [providerSplitData, setProviderSplitData] = useState<any[]>([]);
+  const [breakdownDimension, setBreakdownDimension] = useState<'team' | 'provider' | 'model'>('team');
   const [tagsData, setTagsData] = useState<any[]>([]);
+  const [budgetsData, setBudgetsData] = useState<any[]>([]);
+  const [teamsList, setTeamsList] = useState<any[]>([]);
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState('');
+  const [usageEvents, setUsageEvents] = useState<any[]>([]);
+  const [usageTotal, setUsageTotal] = useState(0);
+  const [usageOffset, setUsageOffset] = useState(0);
+  const usagePageSize = 15;
   const [totalSpend, setTotalSpend] = useState(0);
   const [cacheHitRate, setCacheHitRate] = useState(0);
+
+  // Fetch teams list for admin team filter dropdown
+  useEffect(() => {
+    if (!token) return;
+    if (user?.role === 'org_admin' || user?.role === 'org_owner') {
+      fetch('/api/v1/teams', { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .then(data => {
+          if (data.data) setTeamsList(data.data);
+        })
+        .catch(console.error);
+    }
+  }, [token, user?.role]);
+
+  // Reset pagination when filters change
+  useEffect(() => {
+    setUsageOffset(0);
+  }, [timeRange, selectedTeamFilter]);
 
   useEffect(() => {
     if (!token) return;
 
+    const rangeParam = TIME_RANGE_MAP[timeRange] || 'this_month';
+    const qs = new URLSearchParams({ range: rangeParam });
+    if (selectedTeamFilter) qs.set('team_id', selectedTeamFilter);
+    const rangeQuery = `?${qs.toString()}`;
+
+    const teamOnlyQuery = selectedTeamFilter ? `?team_id=${encodeURIComponent(selectedTeamFilter)}` : '';
+
     Promise.all([
-      fetch('/api/v1/dashboard/cost-over-time', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()),
-      fetch('/api/v1/dashboard/forecast', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json())
+      fetch(`/api/v1/dashboard/cost-over-time${rangeQuery}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json()),
+      fetch(`/api/v1/dashboard/forecast${teamOnlyQuery}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json())
     ])
       .then(([costData, forecastData]) => {
         let formatted: any[] = [];
         if (costData.data && costData.data.series) {
           formatted = costData.data.series.map((d: any) => ({
-            name: new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+            name: new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
             total: Number(d.total_cost)
           }));
         }
-        if (forecastData.data && forecastData.data.forecast) {
+        if (rangeParam === 'this_month' && forecastData.data && forecastData.data.forecast) {
           const forecastPoints = forecastData.data.forecast.map((d: any) => ({
-            name: new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+            name: new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }),
             forecast: Number(d.forecasted_cost)
           }));
           formatted = [...formatted, ...forecastPoints];
@@ -125,25 +227,40 @@ function DashboardApp() {
       })
       .catch(console.error);
 
-    // Fetch Cost Breakdown (Teams)
-    fetch('/api/v1/dashboard/cost-breakdown', {
+    // Fetch Cost Breakdown (team / provider / model)
+    const breakdownQs = new URLSearchParams(qs);
+    breakdownQs.set('dimension', breakdownDimension);
+    fetch(`/api/v1/dashboard/cost-breakdown?${breakdownQs.toString()}`, {
       headers: { Authorization: `Bearer ${token}` }
     })
       .then(res => res.json())
       .then(data => {
         if (data.data?.items) {
-          const colors = ['var(--color-data-categorical-green, #10b981)', 'var(--color-data-categorical-orange, #f59e0b)', 'var(--color-data-categorical-slate, #64748b)'];
-          let total = 0;
-          const formatted = data.data.items.map((item: any, i: number) => {
-            total += Number(item.total_cost);
-            return {
-              name: item.name,
-              value: Number(item.total_cost),
-              color: colors[i % colors.length]
-            };
-          });
+          const colors = [
+            'var(--color-data-categorical-green, #10b981)',
+            'var(--color-data-categorical-blue, #3b82f6)',
+            'var(--color-data-categorical-orange, #f59e0b)',
+            'var(--color-data-categorical-purple, #8b5cf6)',
+            'var(--color-data-categorical-slate, #64748b)',
+          ];
+          const formatted = data.data.items.map((item: any, i: number) => ({
+            name: item.name,
+            value: Number(item.total_cost),
+            color: colors[i % colors.length]
+          }));
           setProviderSplitData(formatted);
-          setTotalSpend(total);
+        }
+      })
+      .catch(console.error);
+
+    // Fetch Monthly Budgets
+    fetch(`/api/v1/dashboard/budget-status${teamOnlyQuery}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.data?.budgets) {
+          setBudgetsData(data.data.budgets);
         }
       })
       .catch(console.error);
@@ -161,7 +278,7 @@ function DashboardApp() {
       .catch(console.error);
 
     // Fetch Top Users
-    fetch('/api/v1/dashboard/top-users', {
+    fetch(`/api/v1/dashboard/top-users${rangeQuery}`, {
       headers: { Authorization: `Bearer ${token}` }
     })
       .then(res => res.json())
@@ -173,7 +290,7 @@ function DashboardApp() {
       .catch(console.error);
 
     // Fetch Tags
-    fetch('/api/v1/dashboard/tags', {
+    fetch(`/api/v1/dashboard/tags${rangeQuery}`, {
       headers: { Authorization: `Bearer ${token}` }
     })
       .then(res => res.json())
@@ -183,11 +300,39 @@ function DashboardApp() {
         }
       })
       .catch(console.error);
-  }, [token]);
+  }, [token, timeRange, selectedTeamFilter, breakdownDimension]);
+
+  // Fetch paginated recent usage events
+  useEffect(() => {
+    if (!token) return;
+    const rangeParam = TIME_RANGE_MAP[timeRange] || 'this_month';
+    const qs = new URLSearchParams({
+      range: rangeParam,
+      limit: String(usagePageSize),
+      offset: String(usageOffset),
+    });
+    if (selectedTeamFilter) qs.set('team_id', selectedTeamFilter);
+
+    fetch(`/api/v1/dashboard/usage-events?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(res => res.json())
+      .then(data => {
+        if (data.data?.events) {
+          setUsageEvents(data.data.events);
+          setUsageTotal(data.meta?.total || 0);
+        }
+      })
+      .catch(console.error);
+  }, [token, timeRange, selectedTeamFilter, usageOffset]);
 
   const handleGenerateReport = async (type: 'csv' | 'pdf') => {
     try {
-      const res = await fetch(`/api/v1/dashboard/export/${type}`, {
+      const rangeParam = TIME_RANGE_MAP[timeRange] || 'this_month';
+      const qs = new URLSearchParams({ range: rangeParam });
+      if (selectedTeamFilter) qs.set('team_id', selectedTeamFilter);
+      const query = type === 'csv' ? `?${qs.toString()}` : '';
+      const res = await fetch(`/api/v1/dashboard/export/${type}${query}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (!res.ok) throw new Error('Export failed');
@@ -200,9 +345,10 @@ function DashboardApp() {
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
+      toast.success(`Exported ${type.toUpperCase()} report`);
     } catch (err) {
       console.error(err);
-      alert(`Failed to generate ${type.toUpperCase()} report.`);
+      toast.error(`Failed to generate ${type.toUpperCase()} report.`);
     }
   };
 
@@ -250,11 +396,99 @@ function DashboardApp() {
             </VStack>
           }
         >
-          <div style={{ padding: '0 12px 16px 12px' }}>
-            <HStack gap={2} vAlign="center" style={{ padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6 }}>
+          <div style={{ padding: '0 12px 16px 12px', position: 'relative' }}>
+            <HStack gap={2} vAlign="center" style={{ padding: '6px 10px', border: '1px solid var(--color-border)', borderRadius: 6 }}>
               <Icon icon={MagnifyingGlassIcon} size="sm" color="secondary" />
-              <Text type="supporting" color="secondary">Search...</Text>
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search... (Ctrl+K)"
+                aria-label="Quick search"
+                style={{
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  fontSize: 13,
+                  width: '100%',
+                }}
+              />
             </HStack>
+            {searchQuery.trim().length > 0 && (() => {
+              const q = searchQuery.trim().toLowerCase();
+              const availablePages = ['Dashboard', 'Teams', 'Alerts', 'Settings']
+                .concat(['org_admin', 'org_owner', 'team_lead'].includes(user.role) ? ['Policies'] : [])
+                .concat(['org_admin', 'org_owner'].includes(user.role) ? ['Users'] : []);
+              const matchedPages = availablePages.filter((p) => p.toLowerCase().includes(q));
+              const matchedTeams = teamsList.filter((t) => t.name.toLowerCase().includes(q)).slice(0, 4);
+              const matchedAlerts = alertsData.filter((a) => (a.title || '').toLowerCase().includes(q)).slice(0, 3);
+              const hasResults = matchedPages.length + matchedTeams.length + matchedAlerts.length > 0;
+              return (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 12,
+                    right: 12,
+                    top: 42,
+                    zIndex: 50,
+                    backgroundColor: 'var(--color-surface, #ffffff)',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 8,
+                    boxShadow: '0 6px 18px rgba(0,0,0,0.12)',
+                    padding: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  {matchedPages.map((p) => (
+                    <button
+                      key={`page-${p}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveNav(p);
+                        setSearchQuery('');
+                      }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                    >
+                      Go to <strong>{p}</strong>
+                    </button>
+                  ))}
+                  {matchedTeams.map((t) => (
+                    <button
+                      key={`team-${t.id}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTeamFilter(t.id);
+                        setActiveNav('Dashboard');
+                        setSearchQuery('');
+                      }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                    >
+                      Filter team: <strong>{t.name}</strong>
+                    </button>
+                  ))}
+                  {matchedAlerts.map((a) => (
+                    <button
+                      key={`alert-${a.id}`}
+                      type="button"
+                      onClick={() => {
+                        setActiveNav('Alerts');
+                        setSearchQuery('');
+                      }}
+                      style={{ textAlign: 'left', padding: '6px 8px', border: 'none', background: 'transparent', cursor: 'pointer', borderRadius: 4, color: 'inherit', fontSize: 13 }}
+                    >
+                      Alert: <strong>{a.title}</strong>
+                    </button>
+                  ))}
+                  {!hasResults && (
+                    <div style={{ padding: '6px 8px', fontSize: 12, opacity: 0.7 }}>No matches</div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <SideNavItem 
@@ -292,14 +526,12 @@ function DashboardApp() {
               onClick={() => setActiveNav('Users')} 
             />
           )}
-          {(user.role === 'org_admin' || user.role === 'org_owner') && (
-            <SideNavItem 
-              label="Settings" 
-              icon={<Icon icon={Cog6ToothIcon} />} 
-              isSelected={activeNav === 'Settings'} 
-              onClick={() => setActiveNav('Settings')} 
-            />
-          )}
+          <SideNavItem 
+            label="Settings" 
+            icon={<Icon icon={Cog6ToothIcon} />} 
+            isSelected={activeNav === 'Settings'} 
+            onClick={() => setActiveNav('Settings')} 
+          />
         </SideNav>
       }
     >
@@ -330,6 +562,18 @@ function DashboardApp() {
                   />
                 ))}
               </HStack>
+              {(user.role === 'org_admin' || user.role === 'org_owner') && teamsList.length > 0 && (
+                <select
+                  value={selectedTeamFilter}
+                  onChange={(e: any) => setSelectedTeamFilter(e.target.value)}
+                  style={{ padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 8, backgroundColor: 'var(--color-surface)' }}
+                >
+                  <option value="">All Teams</option>
+                  {teamsList.map(t => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              )}
             </HStack>
           )}
         </VStack>
@@ -387,7 +631,21 @@ function DashboardApp() {
 
             <HStack gap={6} hAlign="between" style={{ minHeight: 300, alignItems: 'stretch' }}>
             <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-              <Heading level={4} style={{ marginBottom: 16 }}>Team Breakdown</Heading>
+              <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
+                <Heading level={4}>
+                  {breakdownDimension === 'team' ? 'Team Breakdown' : breakdownDimension === 'provider' ? 'Provider Breakdown' : 'Model Breakdown'}
+                </Heading>
+                <HStack gap={1}>
+                  {(['team', 'provider', 'model'] as const).map(dim => (
+                    <Button
+                      key={dim}
+                      variant={breakdownDimension === dim ? 'secondary' : 'ghost'}
+                      label={dim === 'team' ? 'Team' : dim === 'provider' ? 'Provider' : 'Model'}
+                      onClick={() => setBreakdownDimension(dim)}
+                    />
+                  ))}
+                </HStack>
+              </HStack>
               {providerSplitData.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                   <Text type="supporting" color="secondary">No Data</Text>
@@ -411,7 +669,9 @@ function DashboardApp() {
                   </ResponsiveContainer>
                 </div>
               )}
-              <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>Distribution of costs across different internal teams.</Text>
+              <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>
+                Distribution of costs grouped by {breakdownDimension}.
+              </Text>
             </Card>
 
             <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
@@ -436,6 +696,52 @@ function DashboardApp() {
               <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>Highest spending end-users tracked across all teams.</Text>
             </Card>
           </HStack>
+
+          {/* MONTHLY BUDGETS */}
+          <Card padding={5}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center">
+                <Heading level={4}>Monthly Budgets</Heading>
+                <Button variant="ghost" label="Manage Budgets" onClick={() => setActiveNav('Teams')} />
+              </HStack>
+              {budgetsData.length > 0 ? (
+                <VStack gap={4}>
+                  {budgetsData.map((b: any) => {
+                    const pct = Number(b.utilization_pct || 0);
+                    const threshold = Number(b.alert_threshold_pct || 80);
+                    const barColor =
+                      pct >= 100
+                        ? 'var(--color-data-categorical-red, #ef4444)'
+                        : pct >= threshold
+                          ? 'var(--color-data-categorical-orange, #f59e0b)'
+                          : 'var(--color-data-categorical-green, #10b981)';
+                    return (
+                      <VStack key={b.team_id} gap={1}>
+                        <HStack hAlign="between" vAlign="center">
+                          <HStack gap={2} vAlign="center">
+                            <Text type="body" weight="semibold">{b.team_name}</Text>
+                            <Text type="supporting" color="secondary">
+                              ({b.enforcement_mode === 'block' ? 'Hard Block' : 'Alert Only'})
+                            </Text>
+                          </HStack>
+                          <Text type="supporting" color="secondary">
+                            ${Number(b.current_spend).toFixed(2)} / ${Number(b.budget_amount).toFixed(2)} ({pct.toFixed(1)}%) • Forecast: ${Number(b.forecasted_spend).toFixed(2)}
+                          </Text>
+                        </HStack>
+                        <div style={{ width: '100%', height: 8, backgroundColor: 'var(--color-border)', borderRadius: 4, overflow: 'hidden' }}>
+                          <div style={{ width: `${Math.min(100, pct)}%`, height: '100%', backgroundColor: barColor }} />
+                        </div>
+                      </VStack>
+                    );
+                  })}
+                </VStack>
+              ) : (
+                <Text type="supporting" color="secondary">
+                  No monthly budgets configured yet. Open Teams to set monthly limits and enforcement modes.
+                </Text>
+              )}
+            </VStack>
+          </Card>
 
           {/* TAGS DATA */}
           <Card padding={5}>
@@ -471,6 +777,88 @@ function DashboardApp() {
               )}
             </VStack>
           </Card>
+
+          {/* RECENT REQUESTS LOG */}
+          <Card padding={5}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center">
+                <Heading level={4}>Recent Requests</Heading>
+                <Text type="supporting" color="secondary">
+                  {usageTotal > 0
+                    ? `Showing ${usageOffset + 1}–${Math.min(usageOffset + usageEvents.length, usageTotal)} of ${usageTotal}`
+                    : '0 requests'}
+                </Text>
+              </HStack>
+              {usageEvents.length > 0 ? (
+                <>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', textAlign: 'left', borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-background-subtle)' }}>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Time</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Team</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Provider</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Model</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Tokens (In / Out)</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Latency</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Status</Text></th>
+                          <th style={{ padding: '8px 10px' }}><Text type="supporting" weight="semibold">Cost</Text></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {usageEvents.map((ev: any) => (
+                          <tr key={ev.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
+                            <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                              <Text type="supporting" color="secondary">{new Date(ev.created_at).toLocaleString()}</Text>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}><Text type="body">{ev.team_name}</Text></td>
+                            <td style={{ padding: '8px 10px' }}><Text type="body">{ev.provider_display_name || ev.provider_name}</Text></td>
+                            <td style={{ padding: '8px 10px' }}><Text type="body" weight="medium">{ev.model || 'unknown'}</Text></td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <Text type="supporting" color="secondary">
+                                {Number(ev.input_units || 0).toLocaleString()} / {Number(ev.output_units || 0).toLocaleString()}
+                              </Text>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}><Text type="supporting" color="secondary">{ev.latency_ms} ms</Text></td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <Text
+                                type="supporting"
+                                weight="semibold"
+                                style={{ color: Number(ev.status_code) >= 400 ? 'var(--color-data-categorical-red, #ef4444)' : 'var(--color-data-categorical-green, #10b981)' }}
+                              >
+                                {ev.status_code}
+                              </Text>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}><Text type="body" weight="semibold">${Number(ev.total_cost || 0).toFixed(4)}</Text></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <HStack hAlign="end" gap={2}>
+                    {usageOffset > 0 && (
+                      <Button
+                        variant="secondary"
+                        label="Previous"
+                        onClick={() => setUsageOffset(Math.max(0, usageOffset - usagePageSize))}
+                      />
+                    )}
+                    {usageOffset + usagePageSize < usageTotal && (
+                      <Button
+                        variant="secondary"
+                        label="Next"
+                        onClick={() => setUsageOffset(usageOffset + usagePageSize)}
+                      />
+                    )}
+                  </HStack>
+                </>
+              ) : (
+                <Text type="supporting" color="secondary">
+                  No proxied requests recorded in this period yet. Route an LLM SDK call through /proxy/&lt;provider&gt; to see live request logs here.
+                </Text>
+              )}
+            </VStack>
+          </Card>
           </VStack>
         )}
 
@@ -490,18 +878,32 @@ function DashboardApp() {
                       </Heading>
                       <Text type="supporting" color="secondary">{new Date(alert.created_at).toLocaleString()}</Text>
                     </HStack>
-                    <Text type="body">{alert.message}</Text>
-                    {alert.status === 'open' && (
-                      <Button variant="secondary" label="Acknowledge" onClick={() => {
-                        fetch(`/api/v1/alerts/${alert.id}/status`, {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                          body: JSON.stringify({ status: 'acknowledged' })
-                        }).then(() => {
-                          setAlertsData(alertsData.map(a => a.id === alert.id ? { ...a, status: 'acknowledged' } : a));
-                        });
-                      }} />
-                    )}
+                    <Text type="body">{formatAlertDetails(alert)}</Text>
+                    <HStack gap={2} vAlign="center">
+                      <Text type="supporting" color="secondary">Status: {alert.status}</Text>
+                      {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && alert.status === 'open' && (
+                        <Button variant="secondary" label="Acknowledge" onClick={async () => {
+                          const res = await fetch(`/api/v1/alerts/${alert.id}/acknowledge`, {
+                            method: 'POST',
+                            headers: { Authorization: `Bearer ${token}` },
+                          });
+                          if (res.ok) {
+                            setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'acknowledged' } : a));
+                          }
+                        }} />
+                      )}
+                      {['org_owner', 'org_admin', 'team_lead'].includes(user.role) && (alert.status === 'open' || alert.status === 'acknowledged') && (
+                        <Button variant="ghost" label="Resolve" onClick={async () => {
+                          const res = await fetch(`/api/v1/alerts/${alert.id}/resolve`, {
+                            method: 'POST',
+                            headers: { Authorization: `Bearer ${token}` },
+                          });
+                          if (res.ok) {
+                            setAlertsData(prev => prev.map(a => a.id === alert.id ? { ...a, status: 'resolved' } : a));
+                          }
+                        }} />
+                      )}
+                    </HStack>
                   </VStack>
                 </Card>
               ))
@@ -523,8 +925,10 @@ function DashboardApp() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <DashboardApp />
-    </AuthProvider>
+    <ToastProvider>
+      <AuthProvider>
+        <DashboardApp />
+      </AuthProvider>
+    </ToastProvider>
   );
 }

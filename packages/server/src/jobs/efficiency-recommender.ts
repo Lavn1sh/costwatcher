@@ -1,10 +1,12 @@
 import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
 
-export async function startEfficiencyRecommender() {
+export function startEfficiencyRecommender() {
   console.log('Starting Efficiency Recommender job...');
   // Run every 24 hours
-  setInterval(triggerEfficiencyRecommender, 24 * 60 * 60 * 1000);
+  const timer = setInterval(triggerEfficiencyRecommender, 24 * 60 * 60 * 1000);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 export async function triggerEfficiencyRecommender() {

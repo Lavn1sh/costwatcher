@@ -3,10 +3,39 @@ import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
 import crypto from 'crypto';
 import { AuditService } from '../services/audit.service';
+import { KeyResolver } from '../proxy/keyResolver';
+import { ProxyConfigCache } from '../proxy/proxyCache';
 
 export const teamsRouter = Router();
 
 teamsRouter.use(requireAuth);
+
+const isOrgAdmin = (role: string) => role === 'org_owner' || role === 'org_admin';
+
+async function verifyTeamInOrg(teamId: string, orgId: string): Promise<boolean> {
+  const res = await db.query('SELECT 1 FROM teams WHERE id = $1 AND org_id = $2', [teamId, orgId]);
+  return (res.rowCount ?? 0) > 0;
+}
+
+async function verifyTeamMemberAccess(req: any, teamId: string, requireLead = false): Promise<boolean> {
+  const inOrg = await verifyTeamInOrg(teamId, req.user!.orgId);
+  if (!inOrg) return false;
+  if (isOrgAdmin(req.user!.role)) return true;
+
+  if (requireLead) {
+    const leadCheck = await db.query(
+      `SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2 AND role IN ('lead', 'team_lead')`,
+      [teamId, req.user!.id]
+    );
+    return (leadCheck.rowCount ?? 0) > 0 || req.user!.teamId === teamId;
+  }
+
+  const accessCheck = await db.query(
+    'SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2',
+    [teamId, req.user!.id]
+  );
+  return (accessCheck.rowCount ?? 0) > 0;
+}
 
 // List teams
 teamsRouter.get('/', async (req, res) => {
@@ -59,16 +88,21 @@ teamsRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res) 
 // Update cache settings
 teamsRouter.patch('/:id/cache', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' && req.user!.teamId !== req.params.id) {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
     const { cache_enabled, cache_ttl_seconds } = req.body;
+    const ttl = Number(cache_ttl_seconds);
+    if (typeof cache_enabled !== 'boolean' || !Number.isFinite(ttl) || ttl < 1 || ttl > 86400 * 30) {
+      return res.status(400).json({ error: 'Invalid cache settings' });
+    }
     
     await db.query(
       'UPDATE teams SET cache_enabled = $1, cache_ttl_seconds = $2 WHERE id = $3 AND org_id = $4',
-      [cache_enabled, cache_ttl_seconds, req.params.id, req.user!.orgId]
+      [cache_enabled, Math.floor(ttl), req.params.id, req.user!.orgId]
     );
+    await ProxyConfigCache.invalidateTeamCacheSettings(req.params.id);
     
     await AuditService.log(
       req.user!.orgId, 
@@ -89,12 +123,11 @@ teamsRouter.patch('/:id/cache', requireRole(['org_owner', 'org_admin', 'team_lea
 // List API keys for team
 teamsRouter.get('/:id/keys', async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' || req.user!.role === 'team_member') {
-      const accessCheck = await db.query('SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2', [req.params.id, req.user!.id]);
-      if (accessCheck.rowCount === 0) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await verifyTeamMemberAccess(req, req.params.id, false))) {
+      return res.status(403).json({ error: 'Forbidden' });
     }
     const result = await db.query(
-      'SELECT id, label, key_prefix, created_at FROM api_keys WHERE team_id = $1 ORDER BY created_at DESC',
+      'SELECT id, label, key_prefix, last_used_at, created_at FROM api_keys WHERE team_id = $1 AND is_active = true ORDER BY created_at DESC',
       [req.params.id]
     );
     res.json({ data: result.rows });
@@ -107,7 +140,7 @@ teamsRouter.get('/:id/keys', async (req, res) => {
 // Create API key for team
 teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' && req.user!.teamId !== req.params.id) {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -148,18 +181,20 @@ teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead'
 // Delete API key for team
 teamsRouter.delete('/:id/keys/:keyId', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' && req.user!.teamId !== req.params.id) {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
     const result = await db.query(
-      'DELETE FROM api_keys WHERE id = $1 AND team_id = $2 RETURNING id, label',
+      'DELETE FROM api_keys WHERE id = $1 AND team_id = $2 RETURNING id, label, key_hash',
       [req.params.keyId, req.params.id]
     );
 
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'API key not found' });
     }
+
+    await KeyResolver.invalidate(result.rows[0].key_hash);
 
     await AuditService.log(
       req.user!.orgId, 
@@ -180,9 +215,8 @@ teamsRouter.delete('/:id/keys/:keyId', requireRole(['org_owner', 'org_admin', 't
 // Get team members
 teamsRouter.get('/:id/members', async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' || req.user!.role === 'team_member') {
-      const accessCheck = await db.query('SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2', [req.params.id, req.user!.id]);
-      if (accessCheck.rowCount === 0) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await verifyTeamMemberAccess(req, req.params.id, false))) {
+      return res.status(403).json({ error: 'Forbidden' });
     }
     const result = await db.query(
       `SELECT tm.user_id, tm.role, u.name, u.email 
@@ -201,8 +235,7 @@ teamsRouter.get('/:id/members', async (req, res) => {
 // Add team member
 teamsRouter.post('/:id/members', requireRole(['org_admin', 'org_owner', 'team_lead']), async (req, res) => {
   try {
-    // If team_lead, they can only add to their own team
-    if (req.user!.role === 'team_lead' && req.user!.teamId !== req.params.id) {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -240,7 +273,7 @@ teamsRouter.post('/:id/members', requireRole(['org_admin', 'org_owner', 'team_le
 // Remove team member
 teamsRouter.delete('/:id/members/:userId', requireRole(['org_admin', 'org_owner', 'team_lead']), async (req, res) => {
   try {
-    if (req.user!.role === 'team_lead' && req.user!.teamId !== req.params.id) {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 

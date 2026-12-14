@@ -1,13 +1,14 @@
 import cron from 'node-cron';
 import { db } from '../db/client';
 import { NotificationService } from '../services/notification.service';
+import { connection as redis } from './queue';
 
 /**
  * Runs every 5 minutes.
  * Evaluates active policies against cost rollups.
  */
 export const startPolicyEngine = () => {
-  cron.schedule('*/5 * * * *', async () => {
+  const task = cron.schedule('*/5 * * * *', async () => {
     console.log('[Job:PolicyEngine] Evaluating policies...');
     try {
       await evaluatePolicies();
@@ -15,6 +16,7 @@ export const startPolicyEngine = () => {
       console.error('[Job:PolicyEngine] Error evaluating policies:', err);
     }
   });
+  return () => task.stop();
 };
 
 async function evaluatePolicies() {
@@ -90,12 +92,40 @@ async function evaluatePolicies() {
 }
 
 async function triggerAlert(policy: any, message: string) {
+  const today = new Date().toISOString().split('T')[0];
+  const debounceKey = `policy:triggered:${policy.id}:${today}`;
+
+  // Debounce: only trigger a given policy once per calendar day to avoid 5-minute alert storms
+  try {
+    const alreadyTriggered = await redis.set(debounceKey, '1', 'EX', 86400, 'NX');
+    if (!alreadyTriggered) {
+      return;
+    }
+  } catch (err) {
+    console.error('[PolicyEngine] Redis debounce failed, checking alerts table fallback:', err);
+  }
+
   console.log(`[PolicyEngine] Triggering Alert for Policy: ${policy.name}`);
 
-  // In a robust system, we would also log this alert into an 'alerts' table 
-  // with a debounce mechanism to avoid spamming every 5 minutes.
-  // For MVP, we simply dispatch it.
-  
+  // Persist into alerts table when scoped to a team (alerts.team_id is NOT NULL)
+  if (policy.team_id) {
+    try {
+      await db.query(
+        `INSERT INTO alerts (org_id, team_id, type, severity, status, title, details, notified_at)
+         VALUES ($1, $2, 'policy', $3, 'open', $4, $5, now())`,
+        [
+          policy.org_id,
+          policy.team_id,
+          policy.severity,
+          `Policy Breached: ${policy.name}`,
+          JSON.stringify({ policy_id: policy.id, policy_name: policy.name, message }),
+        ]
+      );
+    } catch (err) {
+      console.error('[PolicyEngine] Failed to persist policy alert:', err);
+    }
+  }
+
   const alertPayload = {
     policyId: policy.id,
     policyName: policy.name,

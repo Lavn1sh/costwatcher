@@ -7,7 +7,12 @@ services:
       - "3000:3000"
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://costwatcher:costwatcher@postgres:5432/costwatcher
+      DATABASE_URL: ${DATABASE_URL:-postgres://costwatcher:costwatcher@postgres:5432/costwatcher}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in .env}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       PORT: 3000
     depends_on:
       postgres:

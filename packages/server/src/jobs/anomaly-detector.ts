@@ -8,7 +8,8 @@ import { AlertingService } from '../services/alerting.service';
  * of 15-minute intervals over the last 7 days.
  */
 export const startAnomalyDetector = () => {
-  cron.schedule('*/15 * * * *', async () => {
+  const intervalMin = Math.max(1, Math.min(59, parseInt(process.env.ANOMALY_CHECK_INTERVAL_MIN || '15', 10) || 15));
+  const task = cron.schedule(`*/${intervalMin} * * * *`, async () => {
     console.log('[Job:AnomalyDetector] Running detection cycle...');
     try {
       await runDetection();
@@ -16,11 +17,12 @@ export const startAnomalyDetector = () => {
       console.error('[Job:AnomalyDetector] Error running detection cycle:', err);
     }
   });
+  return () => task.stop();
 };
 
 async function runDetection() {
-  const THRESHOLD_MULTIPLIER = 2; // 2 standard deviations
-  const MIN_SAMPLES = 7; // Require at least 7 intervals of data
+  const THRESHOLD_MULTIPLIER = parseFloat(process.env.ANOMALY_THRESHOLD || '2.0') || 2.0;
+  const MIN_SAMPLES = parseInt(process.env.ANOMALY_MIN_SAMPLES || '7', 10) || 7;
 
   // 1. Get historical baseline (mean and stddev of 15-minute intervals over the last 7 days)
   const historicalQuery = `

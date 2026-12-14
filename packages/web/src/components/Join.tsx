@@ -40,6 +40,7 @@ export const Join = ({ token }: { token: string }) => {
       const res = await fetch(`/api/v1/invites/${token}/accept`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ name, password })
       });
 

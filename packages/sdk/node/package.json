@@ -1,13 +1,14 @@
 {
-  "name": "node",
+  "name": "@costwatcher/sdk",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Lightweight Node.js SDK helper for routing LLM API calls through CostWatcher",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "tsc"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs"
+  "peerDependencies": {
+    "openai": "^4.0.0 || ^5.0.0"
+  },
+  "license": "MIT"
 }

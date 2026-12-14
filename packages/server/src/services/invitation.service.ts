@@ -1,11 +1,7 @@
 import { db } from '../db/client';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { AuthUser } from './auth.service';
-import jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_costwatcher_key_do_not_use_in_prod';
-const JWT_EXPIRES_IN = '7d';
+import { AuthService, AuthSession, AuthUser } from './auth.service';
 
 export class InvitationService {
   static async createInvitation(
@@ -60,53 +56,61 @@ export class InvitationService {
     return invite;
   }
 
-  static async acceptInvitation(token: string, name: string, password: string): Promise<{ token: string; user: AuthUser }> {
+  static async acceptInvitation(token: string, name: string, password: string): Promise<AuthSession> {
+    if (!password || password.length < 8) {
+      throw new Error('Password must be at least 8 characters long');
+    }
     const invite = await this.validateToken(token);
+    const client = await db.getClient();
 
     try {
-      await db.query('BEGIN');
+      await client.query('BEGIN');
 
       const passwordHash = await bcrypt.hash(password, 10);
 
       // Create user
-      const userRes = await db.query(
+      const userRes = await client.query(
         `INSERT INTO users (org_id, email, password_hash, role, name)
          VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [invite.org_id, invite.email, passwordHash, invite.role, name]
+        [invite.org_id, invite.email.trim().toLowerCase(), passwordHash, invite.role, name.trim()]
       );
       
       const userId = userRes.rows[0].id;
 
       // Assign to team if specified
       if (invite.team_id) {
-        await db.query(
+        await client.query(
           `INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)`,
           [invite.team_id, userId, invite.role === 'team_lead' ? 'lead' : 'member']
         );
       }
 
       // Mark invite accepted
-      await db.query(
+      await client.query(
         `UPDATE invitations SET status = 'accepted' WHERE token = $1`,
         [token]
       );
 
-      await db.query('COMMIT');
+      await client.query('COMMIT');
 
       const authUser: AuthUser = {
         id: userId,
         orgId: invite.org_id,
         role: invite.role,
-        name: name,
-        email: invite.email,
+        name: name.trim(),
+        email: invite.email.trim().toLowerCase(),
         teamId: invite.team_id || undefined,
+        teamIds: invite.team_id ? [invite.team_id] : [],
       };
 
-      const jwtToken = jwt.sign(authUser, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-      return { token: jwtToken, user: authUser };
+      const jwtToken = AuthService.signAccessToken(authUser);
+      const refreshToken = await AuthService.createRefreshToken(userId);
+      return { token: jwtToken, refreshToken, user: authUser };
     } catch (error) {
-      await db.query('ROLLBACK');
+      await client.query('ROLLBACK');
       throw error;
+    } finally {
+      client.release();
     }
   }
 }

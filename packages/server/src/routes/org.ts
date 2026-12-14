@@ -32,24 +32,37 @@ orgRouter.get('/settings', requireRole(['org_owner', 'org_admin']), async (req, 
   }
 });
 
+const ALLOWED_ROLES = ['org_owner', 'org_admin', 'team_lead', 'team_member'];
+
 // Update User Role
 orgRouter.put('/users/:id/role', requireRole(['org_admin', 'org_owner']), async (req, res) => {
   try {
     const { role } = req.body;
-    if (!role) return res.status(400).json({ error: 'Role is required' });
+    if (!role || !ALLOWED_ROLES.includes(role)) {
+      return res.status(400).json({ error: `Invalid role. Must be one of: ${ALLOWED_ROLES.join(', ')}` });
+    }
 
-    // Prevent org_admin from modifying org_owner
+    // Prevent org_admin from promoting anyone to org_owner or modifying an existing org_owner
     if (req.user!.role === 'org_admin') {
+      if (role === 'org_owner') {
+        return res.status(403).json({ error: 'Only org_owner can assign the org_owner role' });
+      }
       const targetUser = await db.query('SELECT role FROM users WHERE id = $1 AND org_id = $2', [req.params.id, req.user!.orgId]);
-      if (targetUser.rows[0]?.role === 'org_owner') {
+      if (targetUser.rows.length === 0) {
+        return res.status(404).json({ error: 'User not found in organization' });
+      }
+      if (targetUser.rows[0].role === 'org_owner') {
         return res.status(403).json({ error: 'org_admin cannot modify org_owner' });
       }
     }
 
-    await db.query(
-      'UPDATE users SET role = $1 WHERE id = $2 AND org_id = $3',
+    const updateRes = await db.query(
+      'UPDATE users SET role = $1 WHERE id = $2 AND org_id = $3 RETURNING id',
       [role, req.params.id, req.user!.orgId]
     );
+    if (updateRes.rowCount === 0) {
+      return res.status(404).json({ error: 'User not found in organization' });
+    }
 
     await AuditService.log(
       req.user!.orgId, 

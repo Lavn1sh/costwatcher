@@ -1,3 +1,5 @@
+import * as nodemailer from 'nodemailer';
+
 export interface AlertPayload {
   policyId?: string;
   policyName?: string;
@@ -68,7 +70,25 @@ export class NotificationService {
 
   private static async sendEmail(emailAddress: string, alert: AlertPayload) {
     if (!emailAddress) return;
-    // Placeholder for actual email sending logic (e.g. AWS SES, SendGrid)
-    console.log(`[EMAIL DISPATCH] To: ${emailAddress} | Subject: [${alert.severity.toUpperCase()}] ${alert.title} | Body: ${alert.message}`);
+    if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
+      console.warn(`[NotificationService] SMTP not configured; skipping email to ${emailAddress} (${alert.title})`);
+      return;
+    }
+
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT) || 587,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    });
+
+    await transporter.sendMail({
+      from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+      to: emailAddress,
+      subject: `[CostWatcher ${alert.severity.toUpperCase()}] ${alert.title}`,
+      text: `${alert.message}\n\nPolicy: ${alert.policyName || 'N/A'}`,
+    });
   }
 }

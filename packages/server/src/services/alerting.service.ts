@@ -41,33 +41,36 @@ export class AlertingService {
     return alert;
   }
 
-  static async acknowledgeAlert(alertId: string) {
+  static async acknowledgeAlert(alertId: string, orgId: string) {
     const result = await db.query(
       `UPDATE alerts SET status = 'acknowledged', acknowledged_at = now()
-       WHERE id = $1 AND status = 'open'
+       WHERE id = $1 AND org_id = $2 AND status = 'open'
        RETURNING *`,
-      [alertId]
+      [alertId, orgId]
     );
     return result.rows[0];
   }
 
-  static async resolveAlert(alertId: string) {
+  static async resolveAlert(alertId: string, orgId: string) {
     const result = await db.query(
       `UPDATE alerts SET status = 'resolved', resolved_at = now()
-       WHERE id = $1 AND status IN ('open', 'acknowledged')
+       WHERE id = $1 AND org_id = $2 AND status IN ('open', 'acknowledged')
        RETURNING *`,
-      [alertId]
+      [alertId, orgId]
     );
     return result.rows[0];
   }
 
-  static async getAlerts(orgId: string, teamId?: string) {
+  static async getAlerts(orgId: string, teamId?: string, userIdForTeamScope?: string) {
     let query = `SELECT * FROM alerts WHERE org_id = $1`;
     const params: any[] = [orgId];
 
-    if (teamId) {
+    if (userIdForTeamScope) {
+      params.push(userIdForTeamScope);
+      query += ` AND team_id IN (SELECT team_id FROM team_members WHERE user_id = $${params.length})`;
+    } else if (teamId) {
       params.push(teamId);
-      query += ` AND team_id = $2`;
+      query += ` AND team_id = $${params.length}`;
     }
 
     query += ` ORDER BY created_at DESC LIMIT 50`;

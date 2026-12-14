@@ -5,15 +5,18 @@ import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
 import { Icon } from '@astryxdesign/core/Icon';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { PlusIcon } from '@heroicons/react/24/outline';
 
 export function Users() {
   const { token, user } = useAuth();
+  const toast = useToast();
   const [users, setUsers] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('team_member');
   const [isInviting, setIsInviting] = useState(false);
+  const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
 
   const fetchUsers = () => {
     fetch('/api/v1/org/settings', {
@@ -47,12 +50,13 @@ export function Users() {
       if (!res.ok) throw new Error(data.error?.message || 'Invite failed');
       
       const inviteUrl = `${window.location.origin}/?invite=${data.data.token}`;
-      alert(`Invitation generated!\n\nShare this link with the user:\n${inviteUrl}`);
+      setGeneratedInviteUrl(inviteUrl);
+      toast.success('Invitation link generated');
       
       setInviteEmail('');
       setIsInviting(false);
     } catch (err: any) {
-      alert(err.message);
+      toast.error(err.message);
     }
   };
 
@@ -70,9 +74,10 @@ export function Users() {
         const data = await res.json();
         throw new Error(data.error || 'Failed to update role');
       }
+      toast.success('User role updated');
       fetchUsers();
     } catch (err: any) {
-      alert(err.message);
+      toast.error(err.message);
     }
   };
 
@@ -92,6 +97,30 @@ export function Users() {
           <Button variant="primary" onClick={() => setIsInviting(!isInviting)} label="Invite User" icon={<Icon icon={PlusIcon} />} />
         )}
       </HStack>
+
+      {generatedInviteUrl && (
+        <Card padding={4} style={{ border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
+          <VStack gap={2}>
+            <HStack hAlign="between" vAlign="center">
+              <Text type="body" weight="semibold">Share this invitation link:</Text>
+              <Button variant="ghost" label="Dismiss" onClick={() => setGeneratedInviteUrl(null)} />
+            </HStack>
+            <HStack gap={2} vAlign="center">
+              <code style={{ flex: 1, fontSize: 12, padding: 8, borderRadius: 4, border: '1px solid var(--color-border)', overflowX: 'auto' }}>
+                {generatedInviteUrl}
+              </code>
+              <Button
+                variant="secondary"
+                label="Copy Link"
+                onClick={() => {
+                  navigator.clipboard.writeText(generatedInviteUrl);
+                  toast.success('Invite link copied to clipboard');
+                }}
+              />
+            </HStack>
+          </VStack>
+        </Card>
+      )}
 
       {isInviting && (
         <Card padding={6} style={{ borderLeft: '4px solid var(--color-primary)' }}>

@@ -4,17 +4,28 @@ import { parseOpenAIResponse } from '../proxy/providers/openai';
 import { parseAnthropicResponse } from '../proxy/providers/anthropic';
 import { PricingService } from '../pricing/pricingService';
 import { CostCalculator } from '../pricing/costCalculator';
+import { ProxyConfigCache } from '../proxy/proxyCache';
 
 export interface IngestionEvent {
   resolvedKey: ResolvedKey;
   providerName: string;
   endpoint: string;
   responseBody: any;
+  requestModel?: string;
+  providerRequestId?: string | null;
   statusCode: number;
   latencyMs: number;
   endUserId?: string | null;
   tags?: Record<string, string>;
   isCacheHit?: boolean;
+}
+
+function parseGeminiResponse(responseBody: any, endpoint: string, requestModel?: string) {
+  const modelMatch = endpoint.match(/models\/([^:/]+)/);
+  const model = responseBody?.modelVersion || requestModel || (modelMatch ? modelMatch[1] : 'unknown');
+  const inputTokens = responseBody?.usageMetadata?.promptTokenCount || 0;
+  const outputTokens = responseBody?.usageMetadata?.candidatesTokenCount || 0;
+  return { inputTokens, outputTokens, model };
 }
 
 export class IngestionService {
@@ -24,7 +35,19 @@ export class IngestionService {
   ) {}
 
   async processEvent(event: IngestionEvent) {
-    const { resolvedKey, providerName, endpoint, responseBody, statusCode, latencyMs, endUserId, tags = {}, isCacheHit = false } = event;
+    const {
+      resolvedKey,
+      providerName,
+      endpoint,
+      responseBody,
+      requestModel,
+      providerRequestId = null,
+      statusCode,
+      latencyMs,
+      endUserId,
+      tags = {},
+      isCacheHit = false,
+    } = event;
 
     // Fast-path out if no team
     if (!resolvedKey.team_id) {
@@ -32,12 +55,17 @@ export class IngestionService {
       return;
     }
 
-    // Parse provider metadata
-    let metadata = { inputTokens: 0, outputTokens: 0, model: 'unknown' };
-    if (providerName === 'openai') {
-      metadata = parseOpenAIResponse(responseBody);
+    // Parse provider metadata (Groq uses OpenAI-compatible payload)
+    let metadata = { inputTokens: 0, outputTokens: 0, model: requestModel || 'unknown' };
+    if (providerName === 'openai' || providerName === 'groq') {
+      metadata = parseOpenAIResponse(responseBody || {});
     } else if (providerName === 'anthropic') {
-      metadata = parseAnthropicResponse(responseBody);
+      metadata = parseAnthropicResponse(responseBody || {});
+    } else if (providerName === 'gemini') {
+      metadata = parseGeminiResponse(responseBody || {}, endpoint, requestModel);
+    }
+    if (metadata.model === 'unknown' && requestModel) {
+      metadata.model = requestModel;
     }
 
     // Get pricing rule
@@ -63,23 +91,38 @@ export class IngestionService {
     try {
       await client.query('BEGIN');
 
-      // 1. Insert Usage Event
+      // 1. Insert Usage Event (idempotent on provider_request_id when present and not a cache hit)
+      const dedupeRequestId = isCacheHit ? null : providerRequestId;
       const usageRes = await client.query(`
         INSERT INTO usage_events (
           org_id, team_id, project_id, api_key_id, provider_id, 
-          model, endpoint, input_units, output_units, status_code, latency_ms, end_user_id, tags
+          model, endpoint, input_units, output_units, status_code, latency_ms, provider_request_id, end_user_id, tags
         )
-        SELECT $1, $2, $3, $4, id, $5, $6, $7, $8, $9, $10, $12, $13
-        FROM providers WHERE name = $11
+        SELECT $1, $2, $3, $4, id, $5, $6, $7, $8, $9, $10, $11, $13, $14
+        FROM providers WHERE name = $12
+        ON CONFLICT (provider_request_id) WHERE provider_request_id IS NOT NULL DO NOTHING
         RETURNING id, provider_id
       `, [
         resolvedKey.org_id, resolvedKey.team_id, resolvedKey.project_id, resolvedKey.id,
-        metadata.model, endpoint, metadata.inputTokens, metadata.outputTokens, 
-        statusCode, latencyMs, providerName, endUserId || null, JSON.stringify(tags)
+        metadata.model, endpoint, metadata.inputTokens, metadata.outputTokens,
+        statusCode, latencyMs, dedupeRequestId, providerName, endUserId || null, JSON.stringify(tags)
       ]);
+
+      if (usageRes.rows.length === 0) {
+        // Either duplicate provider_request_id or unseeded provider
+        const providerCheck = await client.query('SELECT id FROM providers WHERE name = $1', [providerName]);
+        await client.query('ROLLBACK');
+        if (providerCheck.rows.length === 0) {
+          throw new Error(`Provider '${providerName}' is missing from providers table. Run database migrations.`);
+        }
+        return; // Idempotent duplicate — already ingested
+      }
 
       const usageEventId = usageRes.rows[0].id;
       const providerId = usageRes.rows[0].provider_id;
+
+      // Update key last_used_at
+      await client.query('UPDATE api_keys SET last_used_at = now() WHERE id = $1', [resolvedKey.id]);
 
       // 2. Insert Cost Record (if pricing rule exists)
       if (pricingRuleId) {
@@ -111,12 +154,13 @@ export class IngestionService {
         totalCost, metadata.inputTokens, metadata.outputTokens, cacheHitCount
       ]);
 
+      const rollupTags: Record<string, string> = { ...tags };
       if (endUserId) {
-        tags['user'] = endUserId;
+        rollupTags['user'] = endUserId;
       }
 
-      // 5. Update Tag Rollup
-      for (const [tagKey, tagValue] of Object.entries(tags)) {
+      // 4. Update Tag Rollup
+      for (const [tagKey, tagValue] of Object.entries(rollupTags)) {
         await client.query(`
           INSERT INTO daily_tag_cost (
             org_id, team_id, provider_id, model, date, tag_key, tag_value,
@@ -137,9 +181,14 @@ export class IngestionService {
       }
 
       await client.query('COMMIT');
+
+      if (totalCost > 0) {
+        ProxyConfigCache.invalidateTeamBudget(resolvedKey.team_id).catch(() => {});
+      }
     } catch (err) {
       await client.query('ROLLBACK');
       console.error('Failed to ingest event:', err);
+      throw err; // Let BullMQ record failure and retry
     } finally {
       client.release();
     }

@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { QuickstartPanel } from './QuickstartPanel';
 import { Card } from '@astryxdesign/core/Card';
 import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -10,6 +12,7 @@ import { KeyIcon, UserIcon, TrashIcon } from '@heroicons/react/24/outline';
 
 export function Teams() {
   const { token, user } = useAuth();
+  const toast = useToast();
   const [teams, setTeams] = useState<any[]>([]);
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,6 +24,8 @@ export function Teams() {
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
+  const [showQuickstart, setShowQuickstart] = useState(false);
+  const [confirmRevokeKeyId, setConfirmRevokeKeyId] = useState<string | null>(null);
 
   // Members state
   const [members, setMembers] = useState<any[]>([]);
@@ -31,10 +36,19 @@ export function Teams() {
   const [cacheEnabled, setCacheEnabled] = useState(false);
   const [cacheTtlSeconds, setCacheTtlSeconds] = useState('3600');
 
+  // Budget state
+  const [teamBudget, setTeamBudget] = useState<any | null>(null);
+  const [budgetAmount, setBudgetAmount] = useState('');
+  const [budgetThresholdPct, setBudgetThresholdPct] = useState('80');
+  const [budgetEnforcementMode, setBudgetEnforcementMode] = useState<'alert' | 'block'>('alert');
+  const [budgetMessage, setBudgetMessage] = useState('');
+
   useEffect(() => {
     fetchTeams();
-    fetchAllUsers();
-  }, []);
+    if (user?.role === 'org_admin' || user?.role === 'org_owner') {
+      fetchAllUsers();
+    }
+  }, [user?.role]);
 
   const fetchAllUsers = async () => {
     try {
@@ -92,15 +106,68 @@ export function Teams() {
     }
 
     try {
-      const [keysRes, membersRes] = await Promise.all([
+      const [keysRes, membersRes, budgetRes] = await Promise.all([
         fetch(`/api/v1/teams/${teamId}/keys`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`/api/v1/teams/${teamId}/members`, { headers: { Authorization: `Bearer ${token}` } })
+        fetch(`/api/v1/teams/${teamId}/members`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`/api/v1/budgets?team_id=${teamId}`, { headers: { Authorization: `Bearer ${token}` } })
       ]);
       const keysData = await keysRes.json();
       const membersData = await membersRes.json();
+      const budgetData = await budgetRes.json();
       
       if (keysData.data) setApiKeys(keysData.data);
       if (membersData.data) setMembers(membersData.data);
+      const existingBudget = budgetData.data?.budgets?.find((b: any) => b.team_id === teamId) || null;
+      setTeamBudget(existingBudget);
+      setBudgetAmount(existingBudget ? String(existingBudget.budget_amount) : '');
+      setBudgetThresholdPct(existingBudget ? String(existingBudget.alert_threshold_pct ?? 80) : '80');
+      setBudgetEnforcementMode(existingBudget?.enforcement_mode === 'block' ? 'block' : 'alert');
+      setBudgetMessage('');
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const saveBudget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTeamId) return;
+    setBudgetMessage('');
+    try {
+      const res = await fetch('/api/v1/budgets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          team_id: selectedTeamId,
+          amount: Number(budgetAmount),
+          alert_threshold_pct: Number(budgetThresholdPct),
+          enforcement_mode: budgetEnforcementMode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBudgetMessage(data.error || 'Failed to save budget');
+        return;
+      }
+      setBudgetMessage('Monthly budget saved.');
+      fetchTeamDetails(selectedTeamId, true);
+    } catch (err) {
+      console.error(err);
+      setBudgetMessage('Failed to save budget');
+    }
+  };
+
+  const removeBudget = async () => {
+    if (!selectedTeamId || !teamBudget?.id) return;
+    setBudgetMessage('');
+    try {
+      const res = await fetch(`/api/v1/budgets/${teamBudget.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setBudgetMessage('Budget removed.');
+        fetchTeamDetails(selectedTeamId, true);
+      }
     } catch (err) {
       console.error(err);
     }
@@ -116,8 +183,11 @@ export function Teams() {
         body: JSON.stringify({ cache_enabled: cacheEnabled, cache_ttl_seconds: Number(cacheTtlSeconds) })
       });
       if (res.ok) {
-        alert('Cache settings updated!');
+        toast.success('Cache settings updated');
         fetchTeams(); // refresh list to get new cache settings
+      } else {
+        const d = await res.json().catch(() => ({}));
+        toast.error(d.error || 'Failed to update cache settings');
       }
     } catch (err) {
       console.error(err);
@@ -154,10 +224,11 @@ export function Teams() {
         body: JSON.stringify({ user_id: selectedUserId, role: memberRole })
       });
       if (res.ok) {
+        toast.success('Member added to team');
         fetchTeamDetails(selectedTeamId);
       } else {
         const d = await res.json();
-        alert(d.error);
+        toast.error(d.error || 'Failed to add member');
       }
     } catch (err) {
       console.error(err);
@@ -181,17 +252,22 @@ export function Teams() {
 
   const deleteKey = async (keyId: string) => {
     if (!selectedTeamId) return;
-    if (!confirm('Are you sure you want to revoke this API key? This action cannot be undone and any applications using it will immediately stop working.')) return;
     try {
       const res = await fetch(`/api/v1/teams/${selectedTeamId}/keys/${keyId}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
+        setConfirmRevokeKeyId(null);
+        toast.success('API key revoked');
         fetchTeamDetails(selectedTeamId);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        toast.error(d.error || 'Failed to revoke API key');
       }
     } catch (err) {
       console.error(err);
+      toast.error('Failed to revoke API key');
     }
   }
 
@@ -301,27 +377,36 @@ export function Teams() {
             </Card>
 
             <Card padding={6}>
-              <Heading level={4} style={{ marginBottom: 16 }}>API Keys for {selectedTeam?.name}</Heading>
+              <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
+                <Heading level={4}>API Keys for {selectedTeam?.name}</Heading>
+                <Button
+                  variant="ghost"
+                  label={showQuickstart ? 'Hide Quickstart' : 'Quickstart Snippets'}
+                  onClick={() => setShowQuickstart((v) => !v)}
+                />
+              </HStack>
               
               {generatedKey && (
                 <div style={{ backgroundColor: 'var(--color-data-categorical-green, #10b98120)', padding: 16, borderRadius: 8, marginBottom: 24, border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
                   <Text type="body" weight="semibold" style={{ color: 'var(--color-data-categorical-green, #10b981)' }}>Save this key now! It won't be shown again.</Text>
-                  <div style={{ marginTop: 8, padding: 8, backgroundColor: '#fff', border: '1px solid var(--color-border)', borderRadius: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ marginTop: 8, padding: 8, backgroundColor: '#fff', color: '#111827', border: '1px solid var(--color-border)', borderRadius: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontFamily: 'monospace' }}>{generatedKey}</span>
                     <Button 
                       variant="secondary" 
                       label="Copy" 
                       onClick={() => {
                         navigator.clipboard.writeText(generatedKey);
-                        const btn = document.activeElement as HTMLButtonElement;
-                        if (btn) {
-                          const old = btn.innerText;
-                          btn.innerText = 'Copied!';
-                          setTimeout(() => btn.innerText = old, 2000);
-                        }
+                        toast.success('API key copied to clipboard');
                       }}
                     />
                   </div>
+                  <QuickstartPanel apiKey={generatedKey} />
+                </div>
+              )}
+
+              {!generatedKey && showQuickstart && (
+                <div style={{ marginBottom: 20 }}>
+                  <QuickstartPanel />
                 </div>
               )}
 
@@ -332,11 +417,20 @@ export function Teams() {
                       <Icon icon={KeyIcon} color="secondary" />
                       <VStack gap={1}>
                         <Text type="body" weight="semibold">{k.label}</Text>
-                        <Text type="supporting" color="secondary">{k.key_prefix}•••••••••••••••••••••••••</Text>
+                        <Text type="supporting" color="secondary">
+                          {k.key_prefix}••••••••••••••••••••••••• • {k.last_used_at ? `Last used ${new Date(k.last_used_at).toLocaleString()}` : 'Never used'}
+                        </Text>
                       </VStack>
                     </HStack>
                     {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') && (
-                      <Button variant="ghost" label="Revoke" onClick={() => deleteKey(k.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} />
+                      confirmRevokeKeyId === k.id ? (
+                        <HStack gap={2}>
+                          <Button variant="primary" label="Confirm Revoke" onClick={() => deleteKey(k.id)} />
+                          <Button variant="ghost" label="Cancel" onClick={() => setConfirmRevokeKeyId(null)} />
+                        </HStack>
+                      ) : (
+                        <Button variant="ghost" label="Revoke" onClick={() => setConfirmRevokeKeyId(k.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} />
+                      )
                     )}
                   </HStack>
                 ))}
@@ -355,7 +449,76 @@ export function Teams() {
               )}
             </Card>
             
-            <Card padding={6} style={{ marginTop: 24 }}>
+            <Card padding={6}>
+              <Heading level={4} style={{ marginBottom: 16 }}>Monthly Budget for {selectedTeam?.name}</Heading>
+              {teamBudget && (
+                <VStack gap={2} style={{ marginBottom: 20 }}>
+                  <HStack hAlign="between" vAlign="center">
+                    <Text type="body" weight="semibold">
+                      ${Number(teamBudget.current_spend).toFixed(2)} / ${Number(teamBudget.budget_amount).toFixed(2)}
+                    </Text>
+                    <Text type="supporting" color="secondary">
+                      {Number(teamBudget.utilization_pct).toFixed(1)}% used • Forecast: ${Number(teamBudget.forecasted_spend).toFixed(2)}
+                    </Text>
+                  </HStack>
+                  <div style={{ width: '100%', height: 10, backgroundColor: 'var(--color-border)', borderRadius: 5, overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${Math.min(100, Number(teamBudget.utilization_pct || 0))}%`,
+                        height: '100%',
+                        backgroundColor:
+                          Number(teamBudget.utilization_pct) >= 100
+                            ? 'var(--color-data-categorical-red, #ef4444)'
+                            : Number(teamBudget.utilization_pct) >= Number(teamBudget.alert_threshold_pct || 80)
+                              ? 'var(--color-data-categorical-orange, #f59e0b)'
+                              : 'var(--color-data-categorical-green, #10b981)',
+                      }}
+                    />
+                  </div>
+                </VStack>
+              )}
+
+              {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') ? (
+                <form onSubmit={saveBudget}>
+                  <VStack gap={4}>
+                    <HStack gap={3} vAlign="end">
+                      <div style={{ flex: 1 }}>
+                        <TextInput label="Monthly Limit (USD)" value={budgetAmount} onChange={setBudgetAmount} placeholder="1000" isRequired />
+                      </div>
+                      <div style={{ width: 140 }}>
+                        <TextInput label="Warn At (%)" value={budgetThresholdPct} onChange={setBudgetThresholdPct} placeholder="80" isRequired />
+                      </div>
+                      <div style={{ width: 190 }}>
+                        <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>When Exceeded</Text>
+                        <select
+                          value={budgetEnforcementMode}
+                          onChange={(e: any) => setBudgetEnforcementMode(e.target.value)}
+                          style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                        >
+                          <option value="alert">Alert Only (Soft)</option>
+                          <option value="block">Block Requests (429)</option>
+                        </select>
+                      </div>
+                    </HStack>
+                    <HStack gap={2} vAlign="center">
+                      <Button type="submit" variant="primary" label={teamBudget ? 'Update Budget' : 'Set Budget'} />
+                      {teamBudget && (
+                        <Button type="button" variant="ghost" label="Remove Budget" onClick={removeBudget} />
+                      )}
+                      {budgetMessage && <Text type="supporting" color="secondary">{budgetMessage}</Text>}
+                    </HStack>
+                  </VStack>
+                </form>
+              ) : (
+                <Text type="supporting" color="secondary">
+                  {teamBudget
+                    ? `Enforcement mode: ${teamBudget.enforcement_mode === 'block' ? 'Hard Block (429)' : 'Alert Only'}`
+                    : 'No monthly budget configured for this team.'}
+                </Text>
+              )}
+            </Card>
+
+            <Card padding={6}>
               <Heading level={4} style={{ marginBottom: 16 }}>Cache Settings for {selectedTeam?.name}</Heading>
               {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') ? (
                 <form onSubmit={updateCacheSettings}>

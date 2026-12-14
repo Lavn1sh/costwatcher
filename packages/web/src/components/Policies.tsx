@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { Card } from '@astryxdesign/core/Card';
 import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -10,9 +11,12 @@ import { TrashIcon, BellAlertIcon, PlusIcon } from '@heroicons/react/24/outline'
 
 export function Policies() {
   const { token, user } = useAuth();
+  const toast = useToast();
   const [policies, setPolicies] = useState<any[]>([]);
   const [channels, setChannels] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [confirmDeletePolicyId, setConfirmDeletePolicyId] = useState<string | null>(null);
+  const [confirmDeleteChannelId, setConfirmDeleteChannelId] = useState<string | null>(null);
 
   // New Channel State
   const [newChannelName, setNewChannelName] = useState('');
@@ -54,11 +58,22 @@ export function Policies() {
       if (newChannelType === 'email') configObj = { email: newChannelConfig };
       else configObj = { url: newChannelConfig };
 
-      await fetch('/api/v1/policies/channels', {
+      const res = await fetch('/api/v1/policies/channels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ name: newChannelName, type: newChannelType, config: configObj })
+        body: JSON.stringify({
+          name: newChannelName,
+          type: newChannelType,
+          config: configObj,
+          ...(user?.role === 'team_lead' && user.teamId ? { team_id: user.teamId } : {})
+        })
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to create channel');
+        return;
+      }
+      toast.success('Notification channel added');
       setNewChannelName('');
       setNewChannelConfig('');
       fetchData();
@@ -82,14 +97,21 @@ export function Policies() {
         condition_type: newPolicyCondition,
         condition_value: conditionValue,
         severity: newPolicySeverity,
-        channel_ids: selectedChannel ? [selectedChannel] : []
+        channel_ids: selectedChannel ? [selectedChannel] : [],
+        ...(user?.role === 'team_lead' && user.teamId ? { team_id: user.teamId } : {})
       };
 
-      await fetch('/api/v1/policies', {
+      const res = await fetch('/api/v1/policies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(body)
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to create policy');
+        return;
+      }
+      toast.success('Policy created');
       setNewPolicyName('');
       setNewPolicyAmount('');
       fetchData();
@@ -99,15 +121,25 @@ export function Policies() {
   };
 
   const deleteChannel = async (id: string) => {
-    if (!window.confirm('Delete this channel?')) return;
-    await fetch(`/api/v1/policies/channels/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-    fetchData();
+    const res = await fetch(`/api/v1/policies/channels/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    setConfirmDeleteChannelId(null);
+    if (res.ok) {
+      toast.success('Channel deleted');
+      fetchData();
+    } else {
+      toast.error('Failed to delete channel');
+    }
   };
 
   const deletePolicy = async (id: string) => {
-    if (!window.confirm('Delete this policy?')) return;
-    await fetch(`/api/v1/policies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-    fetchData();
+    const res = await fetch(`/api/v1/policies/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+    setConfirmDeletePolicyId(null);
+    if (res.ok) {
+      toast.success('Policy deleted');
+      fetchData();
+    } else {
+      toast.error('Failed to delete policy');
+    }
   };
 
   if (loading) return <Text type="body">Loading policies...</Text>;
@@ -149,7 +181,14 @@ export function Policies() {
                         )}
                       </HStack>
                     </VStack>
-                    <Button variant="ghost" onClick={() => deletePolicy(p.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="Delete" />
+                    {confirmDeletePolicyId === p.id ? (
+                      <HStack gap={2}>
+                        <Button variant="primary" label="Confirm" onClick={() => deletePolicy(p.id)} />
+                        <Button variant="ghost" label="Cancel" onClick={() => setConfirmDeletePolicyId(null)} />
+                      </HStack>
+                    ) : (
+                      <Button variant="ghost" onClick={() => setConfirmDeletePolicyId(p.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="Delete" />
+                    )}
                   </HStack>
                 </Card>
               ))}
@@ -223,7 +262,14 @@ export function Policies() {
                     </HStack>
                     <Text type="supporting" color="secondary" style={{textTransform: 'uppercase'}}>{c.type}</Text>
                   </VStack>
-                  <Button variant="ghost" onClick={() => deleteChannel(c.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="" />
+                  {confirmDeleteChannelId === c.id ? (
+                    <HStack gap={1}>
+                      <Button variant="primary" label="Confirm" onClick={() => deleteChannel(c.id)} />
+                      <Button variant="ghost" label="Cancel" onClick={() => setConfirmDeleteChannelId(null)} />
+                    </HStack>
+                  ) : (
+                    <Button variant="ghost" onClick={() => setConfirmDeleteChannelId(c.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="" />
+                  )}
                 </HStack>
               ))}
               {channels.length === 0 && <Text type="supporting" color="secondary">No channels configured.</Text>}
