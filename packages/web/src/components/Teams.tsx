@@ -23,9 +23,17 @@ export function Teams() {
   // API Keys state
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [newKeyLabel, setNewKeyLabel] = useState('');
+  const [newKeyProjectId, setNewKeyProjectId] = useState('');
+  const [newKeyAllowedModels, setNewKeyAllowedModels] = useState('');
+  const [newKeyRateLimitRpm, setNewKeyRateLimitRpm] = useState('');
+  const [newKeyExpiresAt, setNewKeyExpiresAt] = useState('');
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
   const [showQuickstart, setShowQuickstart] = useState(false);
   const [confirmRevokeKeyId, setConfirmRevokeKeyId] = useState<string | null>(null);
+
+  // Projects state
+  const [projects, setProjects] = useState<any[]>([]);
+  const [newProjectName, setNewProjectName] = useState('');
 
   // Members state
   const [members, setMembers] = useState<any[]>([]);
@@ -41,6 +49,7 @@ export function Teams() {
   const [budgetAmount, setBudgetAmount] = useState('');
   const [budgetThresholdPct, setBudgetThresholdPct] = useState('80');
   const [budgetEnforcementMode, setBudgetEnforcementMode] = useState<'alert' | 'block'>('alert');
+  const [budgetRecurring, setBudgetRecurring] = useState(true);
   const [budgetMessage, setBudgetMessage] = useState('');
 
   useEffect(() => {
@@ -106,25 +115,69 @@ export function Teams() {
     }
 
     try {
-      const [keysRes, membersRes, budgetRes] = await Promise.all([
+      const [keysRes, membersRes, budgetRes, projectsRes] = await Promise.all([
         fetch(`/api/v1/teams/${teamId}/keys`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`/api/v1/teams/${teamId}/members`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`/api/v1/budgets?team_id=${teamId}`, { headers: { Authorization: `Bearer ${token}` } })
+        fetch(`/api/v1/budgets?team_id=${teamId}`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`/api/v1/teams/${teamId}/projects`, { headers: { Authorization: `Bearer ${token}` } })
       ]);
       const keysData = await keysRes.json();
       const membersData = await membersRes.json();
       const budgetData = await budgetRes.json();
+      const projectsData = await projectsRes.json();
       
       if (keysData.data) setApiKeys(keysData.data);
       if (membersData.data) setMembers(membersData.data);
+      if (projectsData.data) setProjects(projectsData.data);
       const existingBudget = budgetData.data?.budgets?.find((b: any) => b.team_id === teamId) || null;
       setTeamBudget(existingBudget);
       setBudgetAmount(existingBudget ? String(existingBudget.budget_amount) : '');
       setBudgetThresholdPct(existingBudget ? String(existingBudget.alert_threshold_pct ?? 80) : '80');
       setBudgetEnforcementMode(existingBudget?.enforcement_mode === 'block' ? 'block' : 'alert');
+      setBudgetRecurring(existingBudget ? Boolean(existingBudget.recurring ?? true) : true);
       setBudgetMessage('');
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const createProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTeamId || !newProjectName.trim()) return;
+    try {
+      const res = await fetch(`/api/v1/teams/${selectedTeamId}/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: newProjectName.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to create project');
+        return;
+      }
+      setNewProjectName('');
+      toast.success('Project created');
+      fetchTeamDetails(selectedTeamId, true);
+    } catch {
+      toast.error('Failed to create project');
+    }
+  };
+
+  const deleteProject = async (projectId: string) => {
+    if (!selectedTeamId) return;
+    try {
+      const res = await fetch(`/api/v1/teams/${selectedTeamId}/projects/${projectId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        toast.success('Project deleted');
+        fetchTeamDetails(selectedTeamId, true);
+      } else {
+        toast.error('Failed to delete project');
+      }
+    } catch {
+      toast.error('Failed to delete project');
     }
   };
 
@@ -141,6 +194,7 @@ export function Teams() {
           amount: Number(budgetAmount),
           alert_threshold_pct: Number(budgetThresholdPct),
           enforcement_mode: budgetEnforcementMode,
+          recurring: budgetRecurring,
         }),
       });
       const data = await res.json();
@@ -198,19 +252,40 @@ export function Teams() {
     e.preventDefault();
     if (!selectedTeamId) return;
     try {
+      const allowedModelsList = newKeyAllowedModels
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean);
+
       const res = await fetch(`/api/v1/teams/${selectedTeamId}/keys`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ label: newKeyLabel })
+        body: JSON.stringify({
+          label: newKeyLabel,
+          ...(newKeyProjectId ? { project_id: newKeyProjectId } : {}),
+          ...(allowedModelsList.length > 0 ? { allowed_models: allowedModelsList } : {}),
+          ...(newKeyRateLimitRpm ? { rate_limit_rpm: Number(newKeyRateLimitRpm) } : {}),
+          ...(newKeyExpiresAt ? { expires_at: new Date(newKeyExpiresAt).toISOString() } : {}),
+        })
       });
       const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to generate API key');
+        return;
+      }
       if (data.data) {
         setNewKeyLabel('');
+        setNewKeyProjectId('');
+        setNewKeyAllowedModels('');
+        setNewKeyRateLimitRpm('');
+        setNewKeyExpiresAt('');
         setGeneratedKey(data.data.rawKey);
+        toast.success('API key generated');
         fetchTeamDetails(selectedTeamId, true);
       }
     } catch (err) {
       console.error(err);
+      toast.error('Failed to generate API key');
     }
   };
 
@@ -416,10 +491,28 @@ export function Teams() {
                     <HStack gap={3} vAlign="center">
                       <Icon icon={KeyIcon} color="secondary" />
                       <VStack gap={1}>
-                        <Text type="body" weight="semibold">{k.label}</Text>
+                        <Text type="body" weight="semibold">
+                          {k.label}
+                          {k.project_name && (
+                            <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 500, opacity: 0.75 }}>
+                              [{k.project_name}]
+                            </span>
+                          )}
+                        </Text>
                         <Text type="supporting" color="secondary">
                           {k.key_prefix}••••••••••••••••••••••••• • {k.last_used_at ? `Last used ${new Date(k.last_used_at).toLocaleString()}` : 'Never used'}
                         </Text>
+                        {(k.allowed_models?.length > 0 || k.rate_limit_rpm || k.expires_at) && (
+                          <Text type="supporting" color="secondary">
+                            {[
+                              k.allowed_models?.length > 0 ? `Models: ${k.allowed_models.join(', ')}` : null,
+                              k.rate_limit_rpm ? `Max ${k.rate_limit_rpm} RPM` : null,
+                              k.expires_at ? `Expires ${new Date(k.expires_at).toLocaleDateString()}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' • ')}
+                          </Text>
+                        )}
                       </VStack>
                     </HStack>
                     {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') && (
@@ -439,11 +532,83 @@ export function Teams() {
 
               {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') && (
                 <form onSubmit={createKey}>
+                  <VStack gap={3}>
+                    <HStack gap={2} vAlign="end">
+                      <div style={{ flex: 2 }}>
+                        <TextInput label="New Key Label" value={newKeyLabel} onChange={setNewKeyLabel} placeholder="e.g. Prod Copilot" isRequired />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Project (Optional)</Text>
+                        <select
+                          value={newKeyProjectId}
+                          onChange={(e: any) => setNewKeyProjectId(e.target.value)}
+                          style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                        >
+                          <option value="">All Team Projects</option>
+                          {projects.map((p) => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </HStack>
+                    <HStack gap={2} vAlign="end">
+                      <div style={{ flex: 2 }}>
+                        <TextInput
+                          label="Allowed Models (Optional, comma-separated)"
+                          value={newKeyAllowedModels}
+                          onChange={setNewKeyAllowedModels}
+                          placeholder="e.g. gpt-4o-mini, gemini-2.5-flash"
+                        />
+                      </div>
+                      <div style={{ width: 120 }}>
+                        <TextInput
+                          label="Max RPM"
+                          value={newKeyRateLimitRpm}
+                          onChange={setNewKeyRateLimitRpm}
+                          placeholder="60"
+                        />
+                      </div>
+                      <div style={{ width: 155 }}>
+                        <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Expires (Optional)</Text>
+                        <input
+                          type="date"
+                          value={newKeyExpiresAt}
+                          onChange={(e) => setNewKeyExpiresAt(e.target.value)}
+                          style={{ width: '100%', padding: '7px 10px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                        />
+                      </div>
+                      <Button type="submit" variant="secondary" label="Generate" />
+                    </HStack>
+                  </VStack>
+                </form>
+              )}
+            </Card>
+
+            <Card padding={6}>
+              <Heading level={4} style={{ marginBottom: 16 }}>Projects in {selectedTeam?.name}</Heading>
+              <VStack gap={2} style={{ marginBottom: 16 }}>
+                {projects.map((p) => (
+                  <HStack key={p.id} hAlign="between" vAlign="center" style={{ padding: 10, border: '1px solid var(--color-border)', borderRadius: 6 }}>
+                    <VStack gap={0}>
+                      <Text type="body" weight="semibold">{p.name}</Text>
+                      <Text type="supporting" color="secondary">slug: {p.slug}</Text>
+                    </VStack>
+                    {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') && (
+                      <Button variant="ghost" label="Delete" onClick={() => deleteProject(p.id)} icon={<Icon icon={TrashIcon} style={{ color: 'red' }} />} />
+                    )}
+                  </HStack>
+                ))}
+                {projects.length === 0 && (
+                  <Text type="supporting" color="secondary">No projects yet. Create projects to attribute API keys and costs to specific apps or services.</Text>
+                )}
+              </VStack>
+              {(user?.role === 'org_admin' || user?.role === 'org_owner' || user?.role === 'team_lead') && (
+                <form onSubmit={createProject}>
                   <HStack gap={2} vAlign="end">
                     <div style={{ flex: 1 }}>
-                      <TextInput label="New Key Label" value={newKeyLabel} onChange={setNewKeyLabel} isRequired />
+                      <TextInput label="New Project Name" value={newProjectName} onChange={setNewProjectName} placeholder="e.g. Support Chatbot" isRequired />
                     </div>
-                    <Button type="submit" variant="secondary" label="Generate" />
+                    <Button type="submit" variant="secondary" label="Add Project" />
                   </HStack>
                 </form>
               )}
@@ -499,6 +664,18 @@ export function Teams() {
                           <option value="block">Block Requests (429)</option>
                         </select>
                       </div>
+                    </HStack>
+                    <HStack vAlign="center" gap={3}>
+                      <input
+                        type="checkbox"
+                        checked={budgetRecurring}
+                        onChange={(e) => setBudgetRecurring(e.target.checked)}
+                        id="budgetRecurringToggle"
+                        style={{ width: 16, height: 16 }}
+                      />
+                      <label htmlFor="budgetRecurringToggle">
+                        <Text type="body">Recurring monthly (auto-rollover on the 1st of each month)</Text>
+                      </label>
                     </HStack>
                     <HStack gap={2} vAlign="center">
                       <Button type="submit" variant="primary" label={teamBudget ? 'Update Budget' : 'Set Budget'} />

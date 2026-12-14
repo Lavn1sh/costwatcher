@@ -1,16 +1,21 @@
-export function parseAnthropicResponse(responseBody: any) {
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let model = 'unknown';
+import { ProviderResponseMetadata } from './openai';
 
-  if (responseBody.model) {
-    model = responseBody.model;
-  }
+export function parseAnthropicResponse(responseBody: any): ProviderResponseMetadata {
+  const usage = responseBody?.usage || {};
+  const nonCachedInput = Number(usage.input_tokens || 0);
+  const cacheCreation = Number(usage.cache_creation_input_tokens || 0);
+  const cachedInputTokens = Number(usage.cache_read_input_tokens || 0);
+  const outputTokens = Number(usage.output_tokens || 0);
 
-  if (responseBody.usage) {
-    inputTokens = responseBody.usage.input_tokens || 0;
-    outputTokens = responseBody.usage.output_tokens || 0;
-  }
+  // Normalize inputTokens to total input tokens (non-cached + cache read)
+  // so CostCalculator treats cachedInputTokens uniformly across all providers.
+  const inputTokens = nonCachedInput + cacheCreation + cachedInputTokens;
 
-  return { inputTokens, outputTokens, model };
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningTokens: 0,
+    model: responseBody?.model || 'unknown',
+  };
 }

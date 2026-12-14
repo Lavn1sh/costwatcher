@@ -25,7 +25,7 @@ async function evaluatePolicies() {
     `SELECT p.id, p.org_id, p.team_id, p.name, p.condition_type, p.condition_value, p.severity,
             COALESCE(
               jsonb_agg(
-                jsonb_build_object('id', c.id, 'name', c.name, 'type', c.type, 'config', c.config, 'is_active', c.is_active)
+                jsonb_build_object('id', c.id, 'name', c.name, 'type', c.type, 'config', c.config, 'is_active', c.is_active, 'signing_secret', c.signing_secret)
               ) FILTER (WHERE c.id IS NOT NULL), '[]'
             ) as channels
      FROM policies p

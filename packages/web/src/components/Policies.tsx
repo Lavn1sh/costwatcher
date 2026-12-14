@@ -17,6 +17,8 @@ export function Policies() {
   const [loading, setLoading] = useState(true);
   const [confirmDeletePolicyId, setConfirmDeletePolicyId] = useState<string | null>(null);
   const [confirmDeleteChannelId, setConfirmDeleteChannelId] = useState<string | null>(null);
+  const [newWebhookSecret, setNewWebhookSecret] = useState<string | null>(null);
+  const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
   // New Channel State
   const [newChannelName, setNewChannelName] = useState('');
@@ -68,10 +70,13 @@ export function Policies() {
           ...(user?.role === 'team_lead' && user.teamId ? { team_id: user.teamId } : {})
         })
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         toast.error(data.error || 'Failed to create channel');
         return;
+      }
+      if (data.data?.signing_secret) {
+        setNewWebhookSecret(data.data.signing_secret);
       }
       toast.success('Notification channel added');
       setNewChannelName('');
@@ -79,6 +84,26 @@ export function Policies() {
       fetchData();
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const testChannel = async (channelId: string) => {
+    setTestingChannelId(channelId);
+    try {
+      const res = await fetch(`/api/v1/policies/channels/${channelId}/test`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Test delivery failed');
+        return;
+      }
+      toast.success(data.data?.message || 'Test alert delivered');
+    } catch {
+      toast.error('Test delivery failed');
+    } finally {
+      setTestingChannelId(null);
     }
   };
 
@@ -253,6 +278,25 @@ export function Policies() {
           <Card padding={5}>
             <VStack gap={4}>
               <Heading level={4}>Notification Channels</Heading>
+              {newWebhookSecret && (
+                <div style={{ padding: 12, borderRadius: 6, border: '1px solid var(--color-data-categorical-green, #10b981)' }}>
+                  <VStack gap={2}>
+                    <HStack hAlign="between" vAlign="center">
+                      <Text type="supporting" weight="semibold">Webhook HMAC Signing Secret (shown once):</Text>
+                      <Button variant="ghost" label="Dismiss" onClick={() => setNewWebhookSecret(null)} />
+                    </HStack>
+                    <code style={{ fontSize: 12, wordBreak: 'break-all' }}>{newWebhookSecret}</code>
+                    <Button
+                      variant="secondary"
+                      label="Copy Secret"
+                      onClick={() => {
+                        navigator.clipboard.writeText(newWebhookSecret);
+                        toast.success('Signing secret copied');
+                      }}
+                    />
+                  </VStack>
+                </div>
+              )}
               {channels.map(c => (
                 <HStack key={c.id} hAlign="between" vAlign="center" style={{ padding: 12, border: '1px solid var(--color-border)', borderRadius: 6 }}>
                   <VStack gap={1}>
@@ -260,16 +304,25 @@ export function Policies() {
                       <Icon icon={BellAlertIcon} size="sm" color="secondary" />
                       <Text type="body" weight="semibold">{c.name}</Text>
                     </HStack>
-                    <Text type="supporting" color="secondary" style={{textTransform: 'uppercase'}}>{c.type}</Text>
+                    <Text type="supporting" color="secondary" style={{textTransform: 'uppercase'}}>
+                      {c.type}{c.has_signing_secret ? ' • HMAC-SHA256' : ''}
+                    </Text>
                   </VStack>
-                  {confirmDeleteChannelId === c.id ? (
-                    <HStack gap={1}>
-                      <Button variant="primary" label="Confirm" onClick={() => deleteChannel(c.id)} />
-                      <Button variant="ghost" label="Cancel" onClick={() => setConfirmDeleteChannelId(null)} />
-                    </HStack>
-                  ) : (
-                    <Button variant="ghost" onClick={() => setConfirmDeleteChannelId(c.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="" />
-                  )}
+                  <HStack gap={1} vAlign="center">
+                    <Button
+                      variant="ghost"
+                      label={testingChannelId === c.id ? 'Testing...' : 'Test'}
+                      onClick={() => testChannel(c.id)}
+                    />
+                    {confirmDeleteChannelId === c.id ? (
+                      <HStack gap={1}>
+                        <Button variant="primary" label="Confirm" onClick={() => deleteChannel(c.id)} />
+                        <Button variant="ghost" label="Cancel" onClick={() => setConfirmDeleteChannelId(null)} />
+                      </HStack>
+                    ) : (
+                      <Button variant="ghost" onClick={() => setConfirmDeleteChannelId(c.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} label="" />
+                    )}
+                  </HStack>
                 </HStack>
               ))}
               {channels.length === 0 && <Text type="supporting" color="secondary">No channels configured.</Text>}

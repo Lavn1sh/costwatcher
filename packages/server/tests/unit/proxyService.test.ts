@@ -74,9 +74,10 @@ describe('ProxyService', () => {
       cacheEnabled: false,
       cacheTtlSeconds: 3600,
     });
-    vi.spyOn(ProxyConfigCache, 'getEncryptedProviderKey').mockResolvedValue(
-      EncryptionService.encrypt('sk-real-provider-key')
-    );
+    vi.spyOn(ProxyConfigCache, 'getProviderConnection').mockResolvedValue({
+      encryptedKey: EncryptionService.encrypt('sk-real-provider-key'),
+      customBaseUrl: null,
+    });
     vi.spyOn(ingestionQueue, 'add').mockResolvedValue({} as any);
     fetchSpy = vi.spyOn(globalThis, 'fetch');
   });
@@ -213,6 +214,94 @@ describe('ProxyService', () => {
           model: 'gpt-4o-mini',
           usage: { prompt_tokens: 12, completion_tokens: 4 },
         }),
+      })
+    );
+  });
+
+  it('rejects expired API keys with 401', async () => {
+    const resolver = {
+      resolveKey: vi.fn().mockResolvedValue({
+        ...resolvedKey,
+        expires_at: '2020-01-01T00:00:00.000Z',
+      }),
+    } as any;
+    const proxy = new ProxyService(resolver);
+    const req = createMockReq();
+    const res = createMockRes();
+
+    await proxy.handleRequest(req as any, res as any, 'openai');
+
+    expect(res.statusCode).toBe(401);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('blocks disallowed models with 403 when allowed_models guardrail is set', async () => {
+    const resolver = {
+      resolveKey: vi.fn().mockResolvedValue({
+        ...resolvedKey,
+        allowed_models: ['gpt-4o-mini'],
+      }),
+    } as any;
+    const proxy = new ProxyService(resolver);
+    const req = createMockReq({ body: { model: 'gpt-4', messages: [{ role: 'user', content: 'hi' }] } });
+    const res = createMockRes();
+
+    await proxy.handleRequest(req as any, res as any, 'openai');
+
+    expect(res.statusCode).toBe(403);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('enforces per-key RPM rate limits with 429 and Retry-After header', async () => {
+    const resolver = {
+      resolveKey: vi.fn().mockResolvedValue({
+        ...resolvedKey,
+        rate_limit_rpm: 10,
+      }),
+    } as any;
+    vi.spyOn(ProxyConfigCache, 'checkKeyRateLimit').mockResolvedValue({
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds: 42,
+    });
+    const proxy = new ProxyService(resolver);
+    const req = createMockReq();
+    const res = createMockRes();
+
+    await proxy.handleRequest(req as any, res as any, 'openai');
+
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['retry-after']).toBe('42');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('routes custom OpenAI-compatible provider requests using customBaseUrl', async () => {
+    const resolver = { resolveKey: vi.fn().mockResolvedValue(resolvedKey) } as any;
+    vi.spyOn(ProxyConfigCache, 'getProviderConnection').mockResolvedValue({
+      encryptedKey: EncryptionService.encrypt('sk-custom-key'),
+      customBaseUrl: 'https://vllm.example.com/v1',
+    });
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'cmpl-1', model: 'llama-3', usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const proxy = new ProxyService(resolver);
+    const req = createMockReq({
+      path: '/custom/v1/chat/completions',
+      originalUrl: '/proxy/custom/v1/chat/completions',
+    });
+    const res = createMockRes();
+
+    await proxy.handleRequest(req as any, res as any, 'custom');
+
+    expect(res.statusCode).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://vllm.example.com/v1/chat/completions',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer sk-custom-key' }),
       })
     );
   });

@@ -152,7 +152,7 @@ function DashboardApp() {
   const [alertsData, setAlertsData] = useState<any[]>([]);
   const [topUsersData, setTopUsersData] = useState<any[]>([]);
   const [providerSplitData, setProviderSplitData] = useState<any[]>([]);
-  const [breakdownDimension, setBreakdownDimension] = useState<'team' | 'provider' | 'model'>('team');
+  const [breakdownDimension, setBreakdownDimension] = useState<'team' | 'provider' | 'model' | 'project'>('team');
   const [tagsData, setTagsData] = useState<any[]>([]);
   const [budgetsData, setBudgetsData] = useState<any[]>([]);
   const [teamsList, setTeamsList] = useState<any[]>([]);
@@ -160,6 +160,7 @@ function DashboardApp() {
   const [usageEvents, setUsageEvents] = useState<any[]>([]);
   const [usageTotal, setUsageTotal] = useState(0);
   const [usageOffset, setUsageOffset] = useState(0);
+  const [liveFeedEnabled, setLiveFeedEnabled] = useState(false);
   const usagePageSize = 15;
   const [totalSpend, setTotalSpend] = useState(0);
   const [cacheHitRate, setCacheHitRate] = useState(0);
@@ -326,6 +327,34 @@ function DashboardApp() {
       .catch(console.error);
   }, [token, timeRange, selectedTeamFilter, usageOffset]);
 
+  // Optional SSE live request feed
+  useEffect(() => {
+    if (!token || !liveFeedEnabled) return;
+    const qs = new URLSearchParams({ token });
+    if (selectedTeamFilter) qs.set('team_id', selectedTeamFilter);
+    const es = new EventSource(`/api/v1/dashboard/stream?${qs.toString()}`);
+
+    es.addEventListener('usage', (evt: MessageEvent) => {
+      try {
+        const incoming = JSON.parse(evt.data);
+        const teamName = teamsList.find((t) => t.id === incoming.team_id)?.name || incoming.team_name || incoming.team_id;
+        setUsageEvents((prev) => [{ ...incoming, team_name: teamName }, ...prev].slice(0, usagePageSize));
+        setUsageTotal((t) => t + 1);
+      } catch {
+        // Ignore malformed SSE event
+      }
+    });
+
+    es.onerror = () => {
+      es.close();
+      setLiveFeedEnabled(false);
+    };
+
+    return () => {
+      es.close();
+    };
+  }, [token, liveFeedEnabled, selectedTeamFilter, teamsList]);
+
   const handleGenerateReport = async (type: 'csv' | 'pdf') => {
     try {
       const rangeParam = TIME_RANGE_MAP[timeRange] || 'this_month';
@@ -356,8 +385,9 @@ function DashboardApp() {
   if (!user) {
     const urlParams = new URLSearchParams(window.location.search);
     const inviteToken = urlParams.get('invite');
+    const resetToken = urlParams.get('reset');
     if (inviteToken) return <Join token={inviteToken} />;
-    return <Login />;
+    return <Login resetToken={resetToken} />;
   }
 
   return (
@@ -375,6 +405,11 @@ function DashboardApp() {
           }
           footer={
             <VStack gap={2}>
+              <SideNavItem 
+                label="API Docs" 
+                icon={<Icon icon={ShieldCheckIcon} />} 
+                onClick={() => window.open('/api/docs', '_blank', 'noopener,noreferrer')} 
+              />
               <SideNavItem 
                 label={mode === 'light' ? 'Dark Mode' : 'Light Mode'} 
                 icon={<Icon icon={mode === 'light' ? MoonIcon : SunIcon} />} 
@@ -633,14 +668,20 @@ function DashboardApp() {
             <Card padding={6} style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
               <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
                 <Heading level={4}>
-                  {breakdownDimension === 'team' ? 'Team Breakdown' : breakdownDimension === 'provider' ? 'Provider Breakdown' : 'Model Breakdown'}
+                  {breakdownDimension === 'team'
+                    ? 'Team Breakdown'
+                    : breakdownDimension === 'provider'
+                      ? 'Provider Breakdown'
+                      : breakdownDimension === 'model'
+                        ? 'Model Breakdown'
+                        : 'Project Breakdown'}
                 </Heading>
                 <HStack gap={1}>
-                  {(['team', 'provider', 'model'] as const).map(dim => (
+                  {(['team', 'provider', 'model', 'project'] as const).map(dim => (
                     <Button
                       key={dim}
                       variant={breakdownDimension === dim ? 'secondary' : 'ghost'}
-                      label={dim === 'team' ? 'Team' : dim === 'provider' ? 'Provider' : 'Model'}
+                      label={dim === 'team' ? 'Team' : dim === 'provider' ? 'Provider' : dim === 'model' ? 'Model' : 'Project'}
                       onClick={() => setBreakdownDimension(dim)}
                     />
                   ))}
@@ -782,7 +823,14 @@ function DashboardApp() {
           <Card padding={5}>
             <VStack gap={4}>
               <HStack hAlign="between" vAlign="center">
-                <Heading level={4}>Recent Requests</Heading>
+                <HStack gap={3} vAlign="center">
+                  <Heading level={4}>Recent Requests</Heading>
+                  <Button
+                    variant={liveFeedEnabled ? 'primary' : 'secondary'}
+                    label={liveFeedEnabled ? '● Live' : 'Enable Live Feed'}
+                    onClick={() => setLiveFeedEnabled((v) => !v)}
+                  />
+                </HStack>
                 <Text type="supporting" color="secondary">
                   {usageTotal > 0
                     ? `Showing ${usageOffset + 1}–${Math.min(usageOffset + usageEvents.length, usageTotal)} of ${usageTotal}`
@@ -811,12 +859,20 @@ function DashboardApp() {
                             <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
                               <Text type="supporting" color="secondary">{new Date(ev.created_at).toLocaleString()}</Text>
                             </td>
-                            <td style={{ padding: '8px 10px' }}><Text type="body">{ev.team_name}</Text></td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <Text type="body">
+                                {ev.team_name}
+                                {ev.project_name ? ` / ${ev.project_name}` : ''}
+                              </Text>
+                            </td>
                             <td style={{ padding: '8px 10px' }}><Text type="body">{ev.provider_display_name || ev.provider_name}</Text></td>
                             <td style={{ padding: '8px 10px' }}><Text type="body" weight="medium">{ev.model || 'unknown'}</Text></td>
                             <td style={{ padding: '8px 10px' }}>
                               <Text type="supporting" color="secondary">
                                 {Number(ev.input_units || 0).toLocaleString()} / {Number(ev.output_units || 0).toLocaleString()}
+                                {Number(ev.cached_input_units || 0) > 0
+                                  ? ` (${Number(ev.cached_input_units).toLocaleString()} cached)`
+                                  : ''}
                               </Text>
                             </td>
                             <td style={{ padding: '8px 10px' }}><Text type="supporting" color="secondary">{ev.latency_ms} ms</Text></td>

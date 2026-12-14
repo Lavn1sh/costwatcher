@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { NotificationService } from '../services/notification.service';
 
 export const policiesRouter = Router();
 
@@ -12,7 +14,7 @@ policiesRouter.use(requireAuth);
 
 policiesRouter.get('/channels', async (req, res) => {
   try {
-    let query = `SELECT id, name, type, config, team_id, is_active, created_at 
+    let query = `SELECT id, name, type, config, team_id, is_active, (signing_secret IS NOT NULL) as has_signing_secret, created_at 
                  FROM notification_channels 
                  WHERE org_id = $1`;
     let params: any[] = [req.user!.orgId];
@@ -51,16 +53,46 @@ policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_le
       }
     }
 
+    const signingSecret = type === 'webhook' ? `whsec_${crypto.randomBytes(24).toString('hex')}` : null;
+
     const result = await db.query(
-      `INSERT INTO notification_channels (org_id, team_id, name, type, config)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO notification_channels (org_id, team_id, name, type, config, signing_secret)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, type, config, team_id, is_active, created_at`,
-      [req.user!.orgId, team_id || null, name, type, config]
+      [req.user!.orgId, team_id || null, name, type, config, signingSecret]
     );
-    res.json({ data: result.rows[0] });
+    res.json({
+      data: {
+        ...result.rows[0],
+        ...(signingSecret ? { signing_secret: signingSecret } : {}),
+      },
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+policiesRouter.post('/channels/:id/test', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+  try {
+    let query = `SELECT id, name, type, config, team_id, is_active, signing_secret
+                 FROM notification_channels
+                 WHERE id = $1 AND org_id = $2`;
+    const params: any[] = [req.params.id, req.user!.orgId];
+    if (req.user!.role === 'team_lead') {
+      query += ' AND team_id = $3';
+      params.push(req.user!.teamId);
+    }
+
+    const result = await db.query(query, params);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Notification channel not found' });
+    }
+
+    await NotificationService.sendTest(result.rows[0]);
+    res.json({ data: { message: 'Test notification delivered successfully' } });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to deliver test notification' });
   }
 });
 

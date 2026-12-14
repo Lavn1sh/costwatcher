@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
 
 const DEV_FALLBACK_JWT_SECRET = 'super_secret_costwatcher_key_do_not_use_in_prod';
@@ -291,6 +292,91 @@ export class AuthService {
       'UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
       [userId]
     );
+  }
+
+  static async requestPasswordReset(email: string): Promise<void> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const userRes = await db.query('SELECT id, name, email FROM users WHERE email = $1', [normalizedEmail]);
+    if (userRes.rows.length === 0) {
+      // Silently succeed to prevent account enumeration
+      return;
+    }
+
+    const user = userRes.rows[0];
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+
+    await db.query(
+      `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3)`,
+      [user.id, tokenHash, expiresAt]
+    );
+
+    const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const resetLink = `${baseUrl}/?reset=${rawToken}`;
+
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT) || 587,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      });
+      await transporter.sendMail({
+        from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+        to: user.email,
+        subject: '[CostWatcher] Password Reset Request',
+        text: `Hi ${user.name},\n\nUse the link below to reset your CostWatcher password (valid for 1 hour):\n${resetLink}\n\nIf you did not request this, you can safely ignore this email.`,
+      });
+    } else if (process.env.NODE_ENV !== 'production') {
+      console.log(`[AuthService] Password reset link for ${user.email}: ${resetLink}`);
+    }
+  }
+
+  static async resetPassword(rawToken: string, newPassword: string): Promise<void> {
+    if (!newPassword || newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters long');
+    }
+
+    const tokenHash = hashToken(rawToken);
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+
+      const res = await client.query(
+        `SELECT id, user_id, expires_at, used_at
+         FROM password_reset_tokens
+         WHERE token_hash = $1
+         FOR UPDATE`,
+        [tokenHash]
+      );
+
+      if (res.rows.length === 0) {
+        await client.query('ROLLBACK');
+        throw new Error('Invalid or expired password reset token');
+      }
+
+      const record = res.rows[0];
+      if (record.used_at || new Date() > new Date(record.expires_at)) {
+        await client.query('ROLLBACK');
+        throw new Error('Invalid or expired password reset token');
+      }
+
+      const nextHash = await bcrypt.hash(newPassword, 10);
+      await client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [nextHash, record.user_id]);
+      await client.query('UPDATE password_reset_tokens SET used_at = now() WHERE id = $1', [record.id]);
+      await client.query(
+        'UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+        [record.user_id]
+      );
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   static verifyToken(token: string): AuthUser {

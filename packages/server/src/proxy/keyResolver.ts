@@ -6,6 +6,9 @@ export interface ResolvedKey {
   team_id: string;
   project_id: string | null;
   org_id: string;
+  expires_at?: string | null;
+  allowed_models?: string[] | null;
+  rate_limit_rpm?: number | null;
 }
 
 const API_KEY_CACHE_TTL_SECONDS = 300;
@@ -23,7 +26,8 @@ export class KeyResolver {
     }
 
     const result = await db.query(`
-      SELECT k.id, k.team_id, k.project_id, t.org_id 
+      SELECT k.id, k.team_id, k.project_id, t.org_id,
+             k.expires_at, k.allowed_models, k.rate_limit_rpm
       FROM api_keys k
       JOIN teams t ON k.team_id = t.id
       WHERE k.key_hash = $1 AND k.is_active = true

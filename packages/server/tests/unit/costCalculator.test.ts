@@ -43,4 +43,21 @@ describe('CostCalculator', () => {
     expect(result.outputCost).toBe(0.0003);
     expect(result.totalCost).toBe(0.00045);
   });
+
+  it('applies discounted cached_input_price_per_unit to cached input tokens', () => {
+    const cachedRule: PricingRule = {
+      ...gpt4Rule,
+      model: 'gpt-4o',
+      input_price_per_unit: '0.0000025',
+      cached_input_price_per_unit: '0.00000125',
+      output_price_per_unit: '0.00001',
+    };
+
+    // 1000 total input tokens (600 cached, 400 non-cached), 200 output tokens
+    const result = calculator.calculate(1000, 200, cachedRule, 600);
+    expect(result.inputCost).toBe(0.001); // 400 * 0.0000025
+    expect(result.cachedInputCost).toBe(0.00075); // 600 * 0.00000125
+    expect(result.outputCost).toBe(0.002); // 200 * 0.00001
+    expect(result.totalCost).toBe(0.00375);
+  });
 });

@@ -6,40 +6,72 @@ import { VStack, HStack } from '@astryxdesign/core/Layout';
 import { Text, Heading } from '@astryxdesign/core/Text';
 import { useAuth } from '../contexts/AuthContext';
 
-export const Login = () => {
+export const Login = ({ resetToken }: { resetToken?: string | null }) => {
   const { login } = useAuth();
-  const [isRegistering, setIsRegistering] = useState(false);
+  const [view, setView] = useState<'login' | 'register' | 'forgot' | 'reset'>(
+    resetToken ? 'reset' : 'login'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [orgName, setOrgName] = useState('');
   const [error, setError] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-
-    const endpoint = isRegistering ? '/api/v1/auth/register' : '/api/v1/auth/login';
-    const payload = isRegistering 
-      ? { email, password, name, orgName }
-      : { email, password };
+    setInfoMessage('');
 
     try {
+      if (view === 'forgot') {
+        const res = await fetch('/api/v1/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to send reset link');
+        setInfoMessage(data.data?.message || 'If an account exists, a reset link has been sent.');
+        return;
+      }
+
+      if (view === 'reset') {
+        const res = await fetch('/api/v1/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken, newPassword: password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to reset password');
+        window.history.replaceState({}, document.title, window.location.pathname);
+        setPassword('');
+        setView('login');
+        setInfoMessage('Password reset successfully. Please log in.');
+        return;
+      }
+
+      const isRegistering = view === 'register';
+      const endpoint = isRegistering ? '/api/v1/auth/register' : '/api/v1/auth/login';
+      const payload = isRegistering
+        ? { email, password, name, orgName }
+        : { email, password };
+
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
 
       let data;
       try {
         data = await res.json();
-      } catch (e) {
+      } catch {
         throw new Error(`Server error: ${res.status} ${res.statusText}`);
       }
-      
+
       if (!res.ok) {
         throw new Error(data?.error || 'Authentication failed');
       }
@@ -55,57 +87,84 @@ export const Login = () => {
       <Card style={{ width: 400 }}>
         <form onSubmit={handleSubmit}>
           <VStack gap={4} padding={6}>
-            <Heading level={3}>{isRegistering ? 'Create an Account' : 'Welcome to CostWatcher'}</Heading>
-            {isRegistering && (
+            <Heading level={3}>
+              {view === 'register'
+                ? 'Create an Account'
+                : view === 'forgot'
+                  ? 'Reset Your Password'
+                  : view === 'reset'
+                    ? 'Choose a New Password'
+                    : 'Welcome to CostWatcher'}
+            </Heading>
+
+            {view === 'register' && (
               <>
-                <TextInput 
-                  label="Full Name" 
-                  value={name} 
-                  onChange={setName} 
-                  isRequired 
-                />
-                <TextInput 
-                  label="Organization Name" 
-                  value={orgName} 
-                  onChange={setOrgName} 
-                  isRequired 
-                />
+                <TextInput label="Full Name" value={name} onChange={setName} isRequired />
+                <TextInput label="Organization Name" value={orgName} onChange={setOrgName} isRequired />
               </>
             )}
-            <TextInput 
-              label="Email" 
-              type="email" 
-              value={email} 
-              onChange={setEmail} 
-              isRequired 
-            />
-            <HStack vAlign="end" gap={2}>
-              <div style={{ flexGrow: 1 }}>
-                <TextInput 
-                  label="Password" 
-                  type={showPassword ? 'text' : 'password'} 
-                  value={password} 
-                  onChange={setPassword} 
-                  isRequired 
+
+            {view !== 'reset' && (
+              <TextInput label="Email" type="email" value={email} onChange={setEmail} isRequired />
+            )}
+
+            {view !== 'forgot' && (
+              <HStack vAlign="end" gap={2}>
+                <div style={{ flexGrow: 1 }}>
+                  <TextInput
+                    label={view === 'reset' ? 'New Password (min 8 chars)' : 'Password'}
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={setPassword}
+                    isRequired
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  label={showPassword ? 'Hide' : 'Show'}
+                  onClick={() => setShowPassword(!showPassword)}
                 />
-              </div>
-              <Button 
-                type="button" 
-                variant="secondary" 
-                label={showPassword ? "Hide" : "Show"} 
-                onClick={() => setShowPassword(!showPassword)}
+              </HStack>
+            )}
+
+            {error && <Text type="body" style={{ color: '#ef4444' }}>{error}</Text>}
+            {infoMessage && <Text type="body" style={{ color: '#10b981' }}>{infoMessage}</Text>}
+
+            <Button
+              type="submit"
+              variant="primary"
+              label={
+                view === 'register'
+                  ? 'Sign Up'
+                  : view === 'forgot'
+                    ? 'Send Reset Link'
+                    : view === 'reset'
+                      ? 'Reset Password'
+                      : 'Log In'
+              }
+              style={{ width: '100%' }}
+            />
+
+            {view === 'login' && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => { setError(''); setInfoMessage(''); setView('forgot'); }}
+                label="Forgot password?"
+                style={{ width: '100%' }}
               />
-            </HStack>
-            
-            {error && <Text type="body" style={{ color: 'red' }}>{error}</Text>}
+            )}
 
-            <Button type="submit" variant="primary" label={isRegistering ? 'Sign Up' : 'Log In'} style={{ width: '100%' }} />
-
-            <Button 
-              type="button" 
-              variant="ghost" 
-              onClick={() => setIsRegistering(!isRegistering)} 
-              label={isRegistering ? 'Already have an account? Log in' : "Don't have an account? Sign up"}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setError('');
+                setInfoMessage('');
+                setView(view === 'login' ? 'register' : 'login');
+              }}
+              label={view === 'login' ? "Don't have an account? Sign up" : 'Back to Log In'}
               style={{ width: '100%' }}
             />
           </VStack>

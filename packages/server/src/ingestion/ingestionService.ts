@@ -5,6 +5,7 @@ import { parseAnthropicResponse } from '../proxy/providers/anthropic';
 import { PricingService } from '../pricing/pricingService';
 import { CostCalculator } from '../pricing/costCalculator';
 import { ProxyConfigCache } from '../proxy/proxyCache';
+import { RealtimeService } from '../services/realtime.service';
 
 export interface IngestionEvent {
   resolvedKey: ResolvedKey;
@@ -23,10 +24,15 @@ export interface IngestionEvent {
 function parseGeminiResponse(responseBody: any, endpoint: string, requestModel?: string) {
   const modelMatch = endpoint.match(/models\/([^:/]+)/);
   const model = responseBody?.modelVersion || requestModel || (modelMatch ? modelMatch[1] : 'unknown');
-  const inputTokens = responseBody?.usageMetadata?.promptTokenCount || 0;
-  const outputTokens = responseBody?.usageMetadata?.candidatesTokenCount || 0;
-  return { inputTokens, outputTokens, model };
+  const um = responseBody?.usageMetadata || {};
+  const inputTokens = Number(um.promptTokenCount || 0);
+  const outputTokens = Number(um.candidatesTokenCount || 0) + Number(um.thoughtsTokenCount || 0);
+  const cachedInputTokens = Number(um.cachedContentTokenCount || 0);
+  const reasoningTokens = Number(um.thoughtsTokenCount || 0);
+  return { inputTokens, outputTokens, cachedInputTokens, reasoningTokens, model };
 }
+
+const OPENAI_COMPATIBLE_PROVIDERS = new Set(['openai', 'groq', 'openrouter', 'together', 'deepseek', 'custom']);
 
 export class IngestionService {
   constructor(
@@ -55,9 +61,15 @@ export class IngestionService {
       return;
     }
 
-    // Parse provider metadata (Groq uses OpenAI-compatible payload)
-    let metadata = { inputTokens: 0, outputTokens: 0, model: requestModel || 'unknown' };
-    if (providerName === 'openai' || providerName === 'groq') {
+    // Parse provider metadata
+    let metadata = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      model: requestModel || 'unknown',
+    };
+    if (OPENAI_COMPATIBLE_PROVIDERS.has(providerName)) {
       metadata = parseOpenAIResponse(responseBody || {});
     } else if (providerName === 'anthropic') {
       metadata = parseAnthropicResponse(responseBody || {});
@@ -72,14 +84,21 @@ export class IngestionService {
     const rule = await this.pricingService.getActiveRule(providerName, metadata.model);
     
     let inputCost = 0;
+    let cachedInputCost = 0;
     let outputCost = 0;
     let totalCost = 0;
     let pricingRuleId = null;
 
     if (rule && !isCacheHit) {
       pricingRuleId = rule.id;
-      const cost = this.costCalculator.calculate(metadata.inputTokens, metadata.outputTokens, rule);
+      const cost = this.costCalculator.calculate(
+        metadata.inputTokens,
+        metadata.outputTokens,
+        rule,
+        metadata.cachedInputTokens
+      );
       inputCost = cost.inputCost;
+      cachedInputCost = cost.cachedInputCost;
       outputCost = cost.outputCost;
       totalCost = cost.totalCost;
     } else if (rule && isCacheHit) {
@@ -96,15 +115,17 @@ export class IngestionService {
       const usageRes = await client.query(`
         INSERT INTO usage_events (
           org_id, team_id, project_id, api_key_id, provider_id, 
-          model, endpoint, input_units, output_units, status_code, latency_ms, provider_request_id, end_user_id, tags
+          model, endpoint, input_units, output_units, cached_input_units, reasoning_units,
+          status_code, latency_ms, provider_request_id, end_user_id, tags
         )
-        SELECT $1, $2, $3, $4, id, $5, $6, $7, $8, $9, $10, $11, $13, $14
-        FROM providers WHERE name = $12
+        SELECT $1, $2, $3, $4, id, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16
+        FROM providers WHERE name = $14
         ON CONFLICT (provider_request_id) WHERE provider_request_id IS NOT NULL DO NOTHING
         RETURNING id, provider_id
       `, [
         resolvedKey.org_id, resolvedKey.team_id, resolvedKey.project_id, resolvedKey.id,
         metadata.model, endpoint, metadata.inputTokens, metadata.outputTokens,
+        metadata.cachedInputTokens, metadata.reasoningTokens,
         statusCode, latencyMs, dedupeRequestId, providerName, endUserId || null, JSON.stringify(tags)
       ]);
 
@@ -127,9 +148,9 @@ export class IngestionService {
       // 2. Insert Cost Record (if pricing rule exists)
       if (pricingRuleId) {
         await client.query(`
-          INSERT INTO cost_records (usage_event_id, pricing_rule_id, input_cost, output_cost, total_cost)
-          VALUES ($1, $2, $3, $4, $5)
-        `, [usageEventId, pricingRuleId, inputCost, outputCost, totalCost]);
+          INSERT INTO cost_records (usage_event_id, pricing_rule_id, input_cost, cached_input_cost, output_cost, total_cost)
+          VALUES ($1, $2, $3, $4, $5, $6)
+        `, [usageEventId, pricingRuleId, inputCost, cachedInputCost, outputCost, totalCost]);
       }
 
       // 3. Update Rollup (Upsert)
@@ -185,6 +206,24 @@ export class IngestionService {
       if (totalCost > 0) {
         ProxyConfigCache.invalidateTeamBudget(resolvedKey.team_id).catch(() => {});
       }
+
+      RealtimeService.publishUsageEvent({
+        id: usageEventId,
+        org_id: resolvedKey.org_id,
+        team_id: resolvedKey.team_id,
+        project_id: resolvedKey.project_id,
+        provider_name: providerName,
+        model: metadata.model,
+        endpoint,
+        input_units: metadata.inputTokens,
+        output_units: metadata.outputTokens,
+        cached_input_units: metadata.cachedInputTokens,
+        reasoning_units: metadata.reasoningTokens,
+        status_code: statusCode,
+        latency_ms: latencyMs,
+        total_cost: totalCost,
+        created_at: new Date().toISOString(),
+      });
     } catch (err) {
       await client.query('ROLLBACK');
       console.error('Failed to ingest event:', err);

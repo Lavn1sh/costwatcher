@@ -1,6 +1,7 @@
 import { db } from '../db/client';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
+import * as nodemailer from 'nodemailer';
 import { AuthService, AuthSession, AuthUser } from './auth.service';
 
 export class InvitationService {
@@ -29,8 +30,30 @@ export class InvitationService {
       [orgId, email, role, teamId || null, token, expiresAt]
     );
 
-    // In a real app, send an email here
-    return result.rows[0].token;
+    const inviteToken = result.rows[0].token;
+
+    // Dispatch invitation email automatically when SMTP is configured
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      try {
+        const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+        const inviteUrl = `${baseUrl}/?invite=${inviteToken}`;
+        const transporter = nodemailer.createTransport({
+          host: process.env.SMTP_HOST,
+          port: Number(process.env.SMTP_PORT) || 587,
+          auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+        });
+        await transporter.sendMail({
+          from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+          to: email,
+          subject: '[CostWatcher] You have been invited to join an organization',
+          text: `You have been invited to join CostWatcher as ${role}.\n\nAccept your invitation (valid for 7 days):\n${inviteUrl}`,
+        });
+      } catch (err) {
+        console.error('[InvitationService] Failed to send invite email:', err);
+      }
+    }
+
+    return inviteToken;
   }
 
   static async validateToken(token: string) {

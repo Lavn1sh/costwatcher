@@ -90,3 +90,44 @@ Completed on 2026-12-14:
   - Fixed `packages/server/package.json` `"test": "vitest run"` for non-hanging CI execution
   - Added GitHub Actions CI (`.github/workflows/ci.yml`) running `npm ci`, `npm run build`, `npm run lint --workspace=web`, and `npm test`
   - Fixed `Dockerfile` production image (copies root `package.json`, runs compiled JS migrations via `db:migrate:prod` without needing devDependencies) and updated `docs/DEPLOYMENT.md` & `README.md`
+
+---
+
+## Phase 5 — Ship-Ready FinOps & Gateway Capabilities (Completed)
+
+**Goal:** Close real-world FinOps and gateway gaps so CostWatcher handles modern LLM billing, recurring budgets, project attribution, key guardrails, and diverse providers reliably.
+
+### Deliverables
+- [x] **Recurring Monthly Budgets**
+  - Added `budgets.recurring` column (`1785038000000_phase5-finops-and-gateway.ts`) and automatic monthly rollover (`ensureCurrentMonthRecurringBudgets()` in `budget-monitor.ts` + `budgets.ts`) so budgets never vanish on the 1st of a new month
+  - Exposed recurring toggle in Budgets API & `Teams.tsx`
+- [x] **Modern LLM Token Accounting (Cached & Reasoning Tokens)**
+  - Added `cached_input_price_per_unit` to `pricing_rules` (seeded for OpenAI/Anthropic/Gemini/DeepSeek), `cached_input_units` & `reasoning_units` to `usage_events`, and `cached_input_cost` to `cost_records`
+  - Parsed OpenAI `prompt_tokens_details.cached_tokens` / `reasoning_tokens`, Anthropic `cache_read_input_tokens`, and Gemini `cachedContentTokenCount` / `thoughtsTokenCount`
+  - Exposed cached input pricing in Pricing Rules API (`pricing.ts`) & `Settings.tsx`
+- [x] **Project-Level Attribution & Per-Key Guardrails**
+  - Added Projects CRUD API (`/api/v1/teams/:id/projects`), UI in `Teams.tsx`, and `dimension=project` breakdown + `project_id` filtering on Dashboard (`dashboardRoutes.ts`, `App.tsx`)
+  - Enforced per-key `expires_at` (`401`), `allowed_models` (`403`), and Redis `rate_limit_rpm` (`429` + `Retry-After`) in `proxyService.ts` / `proxyCache.ts` and exposed controls in `Teams.tsx`
+- [x] **Expanded Providers & Proxy Resilience**
+  - Added `openrouter`, `together`, `deepseek`, and `custom` (OpenAI-compatible `custom_base_url` with SSRF host validation) across `providers.ts`, `proxy.ts`, `proxyService.ts`, and `Settings.tsx`
+  - Added configurable upstream timeout (`PROXY_UPSTREAM_TIMEOUT_MS` → `504`) and automatic retries (`PROXY_MAX_RETRIES`) on transient `502`/`503`/`504` errors
+
+---
+
+## Phase 6 — Enterprise Auth, Webhooks, Live Feed & Ecosystem (Completed)
+
+**Goal:** Complete the enterprise lifecycle, real-time observability, webhook security, and developer documentation.
+
+### Deliverables
+- [x] **Complete Auth & Org Lifecycle**
+  - Added `password_reset_tokens` migration (`1785039000000_phase6-enterprise-and-webhooks.ts`), `POST /api/v1/auth/forgot-password` & `/reset-password` (revoking active refresh sessions), Forgot/Reset views in `Login.tsx`, and automatic SMTP invitation emails in `InvitationService`
+  - Added guarded `DELETE /api/v1/org/users/:id` (protecting self and last `org_owner`) + inline two-step removal in `Users.tsx`
+- [x] **Webhook Security & Test Delivery**
+  - Added HMAC-SHA256 webhook signing (`X-CostWatcher-Timestamp` & `X-CostWatcher-Signature`) using auto-generated `signing_secret` on webhook channels + `POST /api/v1/policies/channels/:id/test` + **Test** button in `Policies.tsx`
+- [x] **Real-Time Live Feed, Reconciliation & Digests**
+  - Added Redis Pub/Sub `RealtimeService` and authenticated SSE `GET /api/v1/dashboard/stream` integrated into Dashboard **Recent Requests** (`Live Feed` toggle in `App.tsx`)
+  - Added daily `reconcileDailyRollups()` job (03:00 UTC) and weekly executive spend digest email job (`sendWeeklyDigests()`, Mondays 08:00 UTC) in `maintenance-jobs.ts`
+- [x] **API Docs, Python SDK & Dark Mode Polish**
+  - Added OpenAPI 3.0 spec + self-contained API Explorer (`GET /api/docs/openapi.json` & `GET /api/docs` in `routes/docs.ts`) with sidebar link
+  - Added lightweight Python SDK package (`packages/sdk/python/`) supporting OpenAI & Anthropic clients
+  - Added dark-mode contrast rules for native `<select>`, `<option>`, `<input>`, `<pre>`, and `<code>` in `packages/web/src/index.css`

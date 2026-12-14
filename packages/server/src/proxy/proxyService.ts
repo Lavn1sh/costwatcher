@@ -1,10 +1,13 @@
 import { Request, Response } from 'express';
 import { KeyResolver } from './keyResolver';
-import { ProxyConfigCache } from './proxyCache';
+import { ProxyConfigCache, CachedProviderConnection } from './proxyCache';
 import crypto from 'crypto';
 import { ingestionQueue } from '../jobs/queue';
 import { EncryptionService } from '../services/encryption.service';
 import { CacheService } from '../services/cache.service';
+
+const OPENAI_STYLE_PROVIDERS = new Set(['openai', 'groq', 'openrouter', 'together', 'deepseek', 'custom']);
+const TRANSIENT_STATUS_CODES = new Set([502, 503, 504]);
 
 function isBinaryContentType(contentType: string): boolean {
   const ct = contentType.toLowerCase();
@@ -25,6 +28,103 @@ function mergeUsageFields(target: Record<string, any> | null, incoming: Record<s
     }
   }
   return merged;
+}
+
+function isModelAllowed(requestedModel: string | undefined, allowedModels?: string[] | null): boolean {
+  if (!allowedModels || allowedModels.length === 0) return true;
+  if (!requestedModel) return true;
+  return allowedModels.some(
+    (allowed) => requestedModel === allowed || requestedModel.startsWith(`${allowed}-`)
+  );
+}
+
+function buildTargetUrl(
+  providerName: string,
+  strippedPath: string,
+  queryString: string,
+  customBaseUrl: string | null
+): string | null {
+  const ensureLeadingSlash = (p: string) => (p.startsWith('/') ? p : `/${p}`);
+  const ensureV1 = (p: string) =>
+    p.startsWith('/v1/') || p === '/v1' ? p : `/v1${ensureLeadingSlash(p)}`;
+
+  if (customBaseUrl) {
+    const base = customBaseUrl.replace(/\/+$/, '');
+    const suffix = base.endsWith('/v1')
+      ? strippedPath.replace(/^\/v1(?=\/|$)/, '') || '/'
+      : ensureLeadingSlash(strippedPath);
+    return `${base}${ensureLeadingSlash(suffix)}${queryString}`;
+  }
+
+  switch (providerName) {
+    case 'openai':
+      return `https://api.openai.com${ensureV1(strippedPath)}${queryString}`;
+    case 'anthropic':
+      return `https://api.anthropic.com${ensureV1(strippedPath)}${queryString}`;
+    case 'gemini':
+      return `https://generativelanguage.googleapis.com${ensureLeadingSlash(strippedPath)}${queryString}`;
+    case 'groq': {
+      const normalized = strippedPath.startsWith('/openai/v1/')
+        ? strippedPath
+        : strippedPath.startsWith('/v1/')
+          ? `/openai${strippedPath}`
+          : `/openai/v1${ensureLeadingSlash(strippedPath)}`;
+      return `https://api.groq.com${normalized}${queryString}`;
+    }
+    case 'openrouter': {
+      const normalized = strippedPath.startsWith('/api/v1/')
+        ? strippedPath
+        : strippedPath.startsWith('/v1/')
+          ? `/api${strippedPath}`
+          : `/api/v1${ensureLeadingSlash(strippedPath)}`;
+      return `https://openrouter.ai${normalized}${queryString}`;
+    }
+    case 'together':
+      return `https://api.together.xyz${ensureV1(strippedPath)}${queryString}`;
+    case 'deepseek':
+      return `https://api.deepseek.com${ensureV1(strippedPath)}${queryString}`;
+    default:
+      return null;
+  }
+}
+
+async function fetchWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit,
+  options: { timeoutMs: number; maxRetries: number; allowRetry: boolean }
+): Promise<globalThis.Response> {
+  let attempt = 0;
+  while (true) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      clearTimeout(timer);
+
+      if (
+        options.allowRetry &&
+        attempt < options.maxRetries &&
+        TRANSIENT_STATUS_CODES.has(response.status)
+      ) {
+        attempt++;
+        const backoffMs = 200 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 100);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+
+      return response;
+    } catch (err: any) {
+      clearTimeout(timer);
+      const isAbort = err?.name === 'AbortError';
+      if (!isAbort && options.allowRetry && attempt < options.maxRetries) {
+        attempt++;
+        const backoffMs = 200 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 100);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 export class ProxyService {
@@ -56,46 +156,45 @@ export class ProxyService {
       return res.status(401).json({ error: 'Invalid or inactive API Key' });
     }
 
-    // Determine target URL, preserving query strings and normalizing version prefixes
-    const queryIndex = req.originalUrl.indexOf('?');
-    const queryString = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : '';
+    // Guardrail 1: Key expiration
+    if (resolved.expires_at && new Date() > new Date(resolved.expires_at)) {
+      return res.status(401).json({ error: 'API Key has expired' });
+    }
+
+    const isRawBody = Buffer.isBuffer(req.body);
+    const jsonBody: Record<string, any> | null =
+      !isRawBody && req.body && typeof req.body === 'object' ? req.body : null;
+    const isStreaming = Boolean(jsonBody?.stream);
+
     const strippedPath = req.path.replace(new RegExp(`^/${providerName}`), '') || '/';
+    const geminiModelMatch = providerName === 'gemini' ? strippedPath.match(/models\/([^:/]+)/) : null;
+    const requestedModel: string | undefined = jsonBody?.model || geminiModelMatch?.[1];
 
-    let targetUrl: string | null = null;
-    if (providerName === 'openai') {
-      const normalizedPath =
-        strippedPath.startsWith('/v1/') || strippedPath === '/v1'
-          ? strippedPath
-          : `/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
-      targetUrl = `https://api.openai.com${normalizedPath}${queryString}`;
-    } else if (providerName === 'anthropic') {
-      const normalizedPath =
-        strippedPath.startsWith('/v1/') || strippedPath === '/v1'
-          ? strippedPath
-          : `/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
-      targetUrl = `https://api.anthropic.com${normalizedPath}${queryString}`;
-    } else if (providerName === 'gemini') {
-      targetUrl = `https://generativelanguage.googleapis.com${strippedPath}${queryString}`;
-    } else if (providerName === 'groq') {
-      const normalizedPath = strippedPath.startsWith('/openai/v1/')
-        ? strippedPath
-        : strippedPath.startsWith('/v1/')
-          ? `/openai${strippedPath}`
-          : `/openai/v1${strippedPath.startsWith('/') ? '' : '/'}${strippedPath}`;
-      targetUrl = `https://api.groq.com${normalizedPath}${queryString}`;
+    // Guardrail 2: Per-key model allowlist
+    if (!isModelAllowed(requestedModel, resolved.allowed_models)) {
+      return res.status(403).json({
+        error: `Model '${requestedModel}' is not permitted for this API key.`,
+      });
     }
 
-    if (!targetUrl) {
-      return res.status(404).json({ error: 'Provider not supported' });
+    // Guardrail 3: Per-key RPM rate limit
+    if (resolved.rate_limit_rpm && resolved.rate_limit_rpm > 0) {
+      const rate = await ProxyConfigCache.checkKeyRateLimit(resolved.id, resolved.rate_limit_rpm);
+      res.setHeader('X-RateLimit-Limit', String(resolved.rate_limit_rpm));
+      res.setHeader('X-RateLimit-Remaining', String(rate.remaining));
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        return res.status(429).json({ error: 'Per-key rate limit exceeded.' });
+      }
     }
 
-    // Fetch budget status, cache settings, and encrypted provider key in parallel via Redis hot-path cache
+    // Fetch budget status, cache settings, and encrypted provider connection in parallel via Redis
     let budgetState = { hasBudget: false, budget: 0, spend: 0, enforcementMode: 'alert' as 'alert' | 'block' };
     let cacheSettings = { cacheEnabled: false, cacheTtlSeconds: 3600 };
-    let encryptedKey: string | null = null;
+    let providerConn: CachedProviderConnection | null = null;
 
     try {
-      const [bState, cSettings, encKey] = await Promise.all([
+      const [bState, cSettings, conn] = await Promise.all([
         ProxyConfigCache.getTeamBudgetState(resolved.team_id).catch((err) => {
           console.error('Error checking budget (failing open):', err);
           return budgetState;
@@ -104,11 +203,11 @@ export class ProxyService {
           console.error('Error fetching cache settings:', err);
           return cacheSettings;
         }),
-        ProxyConfigCache.getEncryptedProviderKey(resolved.org_id, resolved.team_id, providerName),
+        ProxyConfigCache.getProviderConnection(resolved.org_id, resolved.team_id, providerName),
       ]);
       budgetState = bState;
       cacheSettings = cSettings;
-      encryptedKey = encKey;
+      providerConn = conn;
     } catch (err) {
       console.error('Error fetching proxy config:', err);
       return res.status(500).json({ error: 'Internal Server Error fetching provider key' });
@@ -121,11 +220,6 @@ export class ProxyService {
       }
       res.setHeader('X-CostWatcher-Budget-Warning', 'exceeded');
     }
-
-    const isRawBody = Buffer.isBuffer(req.body);
-    const jsonBody: Record<string, any> | null =
-      !isRawBody && req.body && typeof req.body === 'object' ? req.body : null;
-    const isStreaming = Boolean(jsonBody?.stream);
 
     // Attempt Prompt Cache Hit (JSON chat/generate requests only, never streaming)
     let cacheHash: string | null = null;
@@ -147,7 +241,7 @@ export class ProxyService {
             providerName,
             endpoint: req.path,
             responseBody: cachedResponse,
-            requestModel: jsonBody.model,
+            requestModel: requestedModel,
             statusCode: 200,
             latencyMs: Date.now() - startTime,
             endUserId,
@@ -160,13 +254,22 @@ export class ProxyService {
       }
     }
 
-    if (!encryptedKey) {
+    if (!providerConn) {
       return res.status(500).json({ error: `No ${providerName} integration configured for this organization.` });
+    }
+
+    // Determine target URL, preserving query strings & optional customBaseUrl
+    const queryIndex = req.originalUrl.indexOf('?');
+    const queryString = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : '';
+    const targetUrl = buildTargetUrl(providerName, strippedPath, queryString, providerConn.customBaseUrl);
+
+    if (!targetUrl) {
+      return res.status(404).json({ error: 'Provider not supported' });
     }
 
     let realKey: string;
     try {
-      realKey = EncryptionService.decrypt(encryptedKey);
+      realKey = EncryptionService.decrypt(providerConn.encryptedKey);
     } catch (err) {
       console.error('Error decrypting provider key:', err);
       return res.status(500).json({ error: 'Internal Server Error decrypting provider key' });
@@ -181,7 +284,7 @@ export class ProxyService {
         headers['Content-Type'] = 'application/json';
       }
 
-      if (providerName === 'openai' || providerName === 'groq') {
+      if (OPENAI_STYLE_PROVIDERS.has(providerName)) {
         headers['Authorization'] = `Bearer ${realKey}`;
       } else if (providerName === 'anthropic') {
         headers['x-api-key'] = realKey;
@@ -201,7 +304,7 @@ export class ProxyService {
           if (
             injectStreamUsage &&
             isStreaming &&
-            (providerName === 'openai' || providerName === 'groq') &&
+            OPENAI_STYLE_PROVIDERS.has(providerName) &&
             strippedPath.includes('chat/completions') &&
             jsonBody.stream_options?.include_usage === undefined
           ) {
@@ -214,12 +317,22 @@ export class ProxyService {
         }
       }
 
-      // Forward request
-      const providerRes = await fetch(targetUrl, {
-        method: req.method,
-        headers,
-        body: outboundBody,
-      });
+      const timeoutMs = Math.max(1000, parseInt(process.env.PROXY_UPSTREAM_TIMEOUT_MS || '60000', 10) || 60000);
+      const maxRetries = Math.max(0, Math.min(3, parseInt(process.env.PROXY_MAX_RETRIES || '2', 10) || 0));
+
+      const providerRes = await fetchWithTimeoutAndRetry(
+        targetUrl,
+        {
+          method: req.method,
+          headers,
+          body: outboundBody,
+        },
+        {
+          timeoutMs,
+          maxRetries,
+          allowRetry: !isStreaming && !isRawBody,
+        }
+      );
 
       const contentType = providerRes.headers.get('content-type') || '';
       const providerRequestId =
@@ -234,7 +347,7 @@ export class ProxyService {
 
         const decoder = new TextDecoder();
         let sseBuffer = '';
-        let streamedModel: string = jsonBody?.model || 'unknown';
+        let streamedModel: string = requestedModel || 'unknown';
         let streamedUsage: Record<string, any> | null = null;
 
         for await (const chunk of providerRes.body as unknown as AsyncIterable<Uint8Array>) {
@@ -272,7 +385,7 @@ export class ProxyService {
             providerName,
             endpoint: req.path,
             responseBody: syntheticBody,
-            requestModel: jsonBody?.model,
+            requestModel: requestedModel,
             providerRequestId,
             statusCode: providerRes.status,
             latencyMs,
@@ -297,7 +410,7 @@ export class ProxyService {
             providerName,
             endpoint: req.path,
             responseBody: {},
-            requestModel: jsonBody?.model,
+            requestModel: requestedModel,
             providerRequestId,
             statusCode: providerRes.status,
             latencyMs,
@@ -338,7 +451,7 @@ export class ProxyService {
           providerName,
           endpoint: req.path,
           responseBody: responseBody || {},
-          requestModel: jsonBody?.model,
+          requestModel: requestedModel,
           providerRequestId: providerRequestId || responseBody?.id || null,
           statusCode: providerRes.status,
           latencyMs,
@@ -347,10 +460,14 @@ export class ProxyService {
           isCacheHit: false,
         })
         .catch((err) => console.error('Failed to enqueue ingestion:', err));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Proxy error:', err);
       if (!res.headersSent) {
-        res.status(502).json({ error: 'Error connecting to provider' });
+        if (err?.name === 'AbortError') {
+          res.status(504).json({ error: 'Upstream provider timed out' });
+        } else {
+          res.status(502).json({ error: 'Error connecting to provider' });
+        }
       }
     }
   }

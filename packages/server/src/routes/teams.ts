@@ -120,6 +120,83 @@ teamsRouter.patch('/:id/cache', requireRole(['org_owner', 'org_admin', 'team_lea
   }
 });
 
+// List projects for team
+teamsRouter.get('/:id/projects', async (req, res) => {
+  try {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, false))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const result = await db.query(
+      'SELECT id, team_id, name, slug, created_at FROM projects WHERE team_id = $1 ORDER BY name ASC',
+      [req.params.id]
+    );
+    res.json({ data: result.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Create project for team
+teamsRouter.post('/:id/projects', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+  try {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const slug = (typeof req.body.slug === 'string' && req.body.slug.trim())
+      ? req.body.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+      : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+    if (!name || !slug) {
+      return res.status(400).json({ error: 'Valid project name is required' });
+    }
+
+    const result = await db.query(
+      'INSERT INTO projects (team_id, name, slug) VALUES ($1, $2, $3) RETURNING id, team_id, name, slug, created_at',
+      [req.params.id, name, slug]
+    );
+
+    await AuditService.log(req.user!.orgId, req.user!.id, 'project_created', 'project', result.rows[0].id, {
+      team_id: req.params.id,
+      name,
+      slug,
+    });
+
+    res.status(201).json({ data: result.rows[0] });
+  } catch (err: any) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'A project with this slug already exists in this team' });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Delete project for team
+teamsRouter.delete('/:id/projects/:projectId', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+  try {
+    if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const delRes = await db.query(
+      'DELETE FROM projects WHERE id = $1 AND team_id = $2 RETURNING id, name',
+      [req.params.projectId, req.params.id]
+    );
+    if (delRes.rowCount === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+    await AuditService.log(req.user!.orgId, req.user!.id, 'project_deleted', 'project', delRes.rows[0].id, {
+      team_id: req.params.id,
+      name: delRes.rows[0].name,
+    });
+    res.json({ data: { message: 'Project deleted successfully' } });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // List API keys for team
 teamsRouter.get('/:id/keys', async (req, res) => {
   try {
@@ -127,7 +204,12 @@ teamsRouter.get('/:id/keys', async (req, res) => {
       return res.status(403).json({ error: 'Forbidden' });
     }
     const result = await db.query(
-      'SELECT id, label, key_prefix, last_used_at, created_at FROM api_keys WHERE team_id = $1 AND is_active = true ORDER BY created_at DESC',
+      `SELECT k.id, k.label, k.key_prefix, k.project_id, p.name as project_name,
+              k.expires_at, k.allowed_models, k.rate_limit_rpm, k.last_used_at, k.created_at
+       FROM api_keys k
+       LEFT JOIN projects p ON k.project_id = p.id
+       WHERE k.team_id = $1 AND k.is_active = true
+       ORDER BY k.created_at DESC`,
       [req.params.id]
     );
     res.json({ data: result.rows });
@@ -144,8 +226,39 @@ teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead'
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const { label } = req.body;
+    const { label, project_id, expires_at, allowed_models, rate_limit_rpm } = req.body;
     if (!label) return res.status(400).json({ error: 'Missing label' });
+
+    if (project_id) {
+      const projCheck = await db.query('SELECT 1 FROM projects WHERE id = $1 AND team_id = $2', [project_id, req.params.id]);
+      if ((projCheck.rowCount ?? 0) === 0) {
+        return res.status(404).json({ error: 'Project not found in team' });
+      }
+    }
+
+    let parsedModels: string[] | null = null;
+    if (Array.isArray(allowed_models)) {
+      const cleaned = allowed_models.map((m: any) => String(m).trim()).filter(Boolean);
+      if (cleaned.length > 0) parsedModels = cleaned;
+    }
+
+    let parsedRpm: number | null = null;
+    if (rate_limit_rpm !== undefined && rate_limit_rpm !== null && rate_limit_rpm !== '') {
+      const rpm = Number(rate_limit_rpm);
+      if (!Number.isFinite(rpm) || rpm < 1 || rpm > 100000) {
+        return res.status(400).json({ error: 'rate_limit_rpm must be between 1 and 100000' });
+      }
+      parsedRpm = Math.floor(rpm);
+    }
+
+    let parsedExpiresAt: Date | null = null;
+    if (expires_at) {
+      const dt = new Date(expires_at);
+      if (isNaN(dt.getTime())) {
+        return res.status(400).json({ error: 'Invalid expires_at date' });
+      }
+      parsedExpiresAt = dt;
+    }
 
     // Generate cw_ + 32 random chars
     const rawKey = 'cw_' + crypto.randomBytes(16).toString('hex');
@@ -153,8 +266,10 @@ teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead'
     const keyPrefix = rawKey.substring(0, 7);
 
     const result = await db.query(
-      'INSERT INTO api_keys (team_id, key_hash, key_prefix, label) VALUES ($1, $2, $3, $4) RETURNING id, label, key_prefix, created_at',
-      [req.params.id, keyHash, keyPrefix, label]
+      `INSERT INTO api_keys (team_id, project_id, key_hash, key_prefix, label, expires_at, allowed_models, rate_limit_rpm)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, label, key_prefix, project_id, expires_at, allowed_models, rate_limit_rpm, created_at`,
+      [req.params.id, project_id || null, keyHash, keyPrefix, label, parsedExpiresAt, parsedModels, parsedRpm]
     );
 
     await AuditService.log(
@@ -163,7 +278,7 @@ teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead'
       'api_key_created', 
       'api_key', 
       result.rows[0].id, 
-      { team_id: req.params.id, label, key_prefix: keyPrefix }
+      { team_id: req.params.id, project_id: project_id || null, label, key_prefix: keyPrefix, allowed_models: parsedModels, rate_limit_rpm: parsedRpm }
     );
 
     res.json({ 

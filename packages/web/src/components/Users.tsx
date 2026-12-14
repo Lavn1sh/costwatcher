@@ -17,6 +17,7 @@ export function Users() {
   const [inviteRole, setInviteRole] = useState('team_member');
   const [isInviting, setIsInviting] = useState(false);
   const [generatedInviteUrl, setGeneratedInviteUrl] = useState<string | null>(null);
+  const [confirmRemoveUserId, setConfirmRemoveUserId] = useState<string | null>(null);
 
   const fetchUsers = () => {
     fetch('/api/v1/org/settings', {
@@ -75,6 +76,24 @@ export function Users() {
         throw new Error(data.error || 'Failed to update role');
       }
       toast.success('User role updated');
+      fetchUsers();
+    } catch (err: any) {
+      toast.error(err.message);
+    }
+  };
+
+  const handleRemoveUser = async (userId: string) => {
+    try {
+      const res = await fetch(`/api/v1/org/users/${userId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      setConfirmRemoveUserId(null);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to remove user');
+      }
+      toast.success('User removed from organization');
       fetchUsers();
     } catch (err: any) {
       toast.error(err.message);
@@ -174,10 +193,18 @@ export function Users() {
               <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Email</Text></th>
               <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Role</Text></th>
               <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Joined</Text></th>
+              {(user?.role === 'org_admin' || user?.role === 'org_owner') && (
+                <th style={{ padding: '12px 16px' }}><Text type="supporting" weight="semibold" color="secondary">Actions</Text></th>
+              )}
             </tr>
           </thead>
           <tbody>
-            {filteredUsers.map(u => (
+            {filteredUsers.map(u => {
+              const canRemove =
+                (user?.role === 'org_admin' || user?.role === 'org_owner') &&
+                u.id !== user?.id &&
+                !(user?.role === 'org_admin' && u.role === 'org_owner');
+              return (
               <tr key={u.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
                 <td style={{ padding: '12px 16px' }}><Text type="body" weight="medium">{u.name}</Text></td>
                 <td style={{ padding: '12px 16px' }}><Text type="body" color="secondary">{u.email}</Text></td>
@@ -203,8 +230,25 @@ export function Users() {
                     {new Date(u.created_at).toLocaleDateString()}
                   </Text>
                 </td>
+                {(user?.role === 'org_admin' || user?.role === 'org_owner') && (
+                  <td style={{ padding: '12px 16px' }}>
+                    {canRemove ? (
+                      confirmRemoveUserId === u.id ? (
+                        <HStack gap={2}>
+                          <Button variant="primary" label="Confirm" onClick={() => handleRemoveUser(u.id)} />
+                          <Button variant="ghost" label="Cancel" onClick={() => setConfirmRemoveUserId(null)} />
+                        </HStack>
+                      ) : (
+                        <Button variant="ghost" label="Remove" onClick={() => setConfirmRemoveUserId(u.id)} />
+                      )
+                    ) : (
+                      <Text type="supporting" color="secondary">—</Text>
+                    )}
+                  </td>
+                )}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </Card>

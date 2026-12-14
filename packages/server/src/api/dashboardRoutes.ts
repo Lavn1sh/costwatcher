@@ -1,14 +1,67 @@
 import { Router } from 'express';
 import { db } from '../db/client';
 import { requireAuth } from '../middleware/auth';
+import { AuthService } from '../services/auth.service';
 import { ForecastingService } from '../services/forecasting.service';
 import { ReportService } from '../services/report.service';
+import { RealtimeService } from '../services/realtime.service';
 
 export const dashboardRoutes = Router();
 
-dashboardRoutes.use(requireAuth);
-
 const isOrgAdmin = (role: string) => role === 'org_admin' || role === 'org_owner';
+
+// GET /api/v1/dashboard/stream — Live SSE stream of incoming proxied requests
+// Accepts either Authorization: Bearer <token> or ?token=<short_lived_access_token> for EventSource
+dashboardRoutes.get('/stream', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  const rawToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.split(' ')[1]
+      : (req.query.token as string | undefined);
+
+  if (!rawToken) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  let user;
+  try {
+    user = AuthService.verifyToken(rawToken);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+
+  let allowedTeamIds: Set<string> | null = null;
+  if (!isOrgAdmin(user.role)) {
+    const memberRes = await db.query('SELECT team_id FROM team_members WHERE user_id = $1', [user.id]);
+    allowedTeamIds = new Set(memberRes.rows.map((r: any) => r.team_id));
+  }
+  const teamFilter = isOrgAdmin(user.role) ? (req.query.team_id as string | undefined) : undefined;
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: connected\ndata: ${JSON.stringify({ status: 'live' })}\n\n`);
+
+  const unsubscribe = RealtimeService.subscribe((event) => {
+    if (event.org_id !== user.orgId) return;
+    if (allowedTeamIds && !allowedTeamIds.has(event.team_id)) return;
+    if (teamFilter && event.team_id !== teamFilter) return;
+    res.write(`event: usage\ndata: ${JSON.stringify(event)}\n\n`);
+  });
+
+  const heartbeat = setInterval(() => {
+    res.write(': heartbeat\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+    res.end();
+  });
+});
+
+dashboardRoutes.use(requireAuth);
 
 const getTeamScope = (req: any, params: any[], prefix = 'd') => {
   if (!isOrgAdmin(req.user.role)) {
@@ -92,6 +145,17 @@ dashboardRoutes.get('/cost-breakdown', async (req, res) => {
       query += getTeamScope(req, params);
       query += getDateRangeClause(range, 'd.date');
       query += ` GROUP BY d.model ORDER BY total_cost DESC`;
+    } else if (dimension === 'project') {
+      query = `
+        SELECT COALESCE(p.name, 'Unassigned') as name, COALESCE(SUM(cr.total_cost), 0) as total_cost
+        FROM usage_events ue
+        LEFT JOIN projects p ON ue.project_id = p.id
+        LEFT JOIN cost_records cr ON cr.usage_event_id = ue.id
+        WHERE ue.org_id = $1
+      `;
+      query += getTeamScope(req, params, 'ue');
+      query += getDateRangeClause(range, 'ue.created_at::date');
+      query += ` GROUP BY COALESCE(p.name, 'Unassigned') ORDER BY total_cost DESC`;
     } else {
       query = `
         SELECT t.name, SUM(d.total_cost) as total_cost
@@ -218,6 +282,7 @@ dashboardRoutes.get('/usage-events', async (req, res) => {
     const range = req.query.range as string | undefined;
     const provider = req.query.provider as string | undefined;
     const model = req.query.model as string | undefined;
+    const projectId = req.query.project_id as string | undefined;
 
     const params: any[] = [req.user!.orgId];
     let whereClause = `WHERE ue.org_id = $1`;
@@ -232,6 +297,10 @@ dashboardRoutes.get('/usage-events', async (req, res) => {
       params.push(model);
       whereClause += ` AND ue.model = $${params.length}`;
     }
+    if (projectId) {
+      params.push(projectId);
+      whereClause += ` AND ue.project_id = $${params.length}`;
+    }
 
     const countQuery = `
       SELECT COUNT(*)::int as total
@@ -242,12 +311,16 @@ dashboardRoutes.get('/usage-events', async (req, res) => {
 
     const dataParams = [...params, limit, offset];
     const dataQuery = `
-      SELECT ue.id, ue.created_at, t.name as team_name, p.name as provider_name, p.display_name as provider_display_name,
-             ue.model, ue.endpoint, ue.input_units, ue.output_units, ue.status_code, ue.latency_ms,
+      SELECT ue.id, ue.created_at, t.name as team_name, proj.name as project_name,
+             p.name as provider_name, p.display_name as provider_display_name,
+             ue.model, ue.endpoint, ue.input_units, ue.output_units,
+             ue.cached_input_units, ue.reasoning_units,
+             ue.status_code, ue.latency_ms,
              ue.end_user_id, ue.tags, COALESCE(cr.total_cost, 0) as total_cost
       FROM usage_events ue
       JOIN teams t ON ue.team_id = t.id
       JOIN providers p ON ue.provider_id = p.id
+      LEFT JOIN projects proj ON ue.project_id = proj.id
       LEFT JOIN cost_records cr ON cr.usage_event_id = ue.id
       ${whereClause}
       ORDER BY ue.created_at DESC

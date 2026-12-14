@@ -80,6 +80,51 @@ orgRouter.put('/users/:id/role', requireRole(['org_admin', 'org_owner']), async 
   }
 });
 
+// Remove User from Organization
+orgRouter.delete('/users/:id', requireRole(['org_admin', 'org_owner']), async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    if (targetId === req.user!.id) {
+      return res.status(400).json({ error: 'You cannot remove your own account' });
+    }
+
+    const targetRes = await db.query(
+      'SELECT id, email, role FROM users WHERE id = $1 AND org_id = $2',
+      [targetId, req.user!.orgId]
+    );
+    if (targetRes.rows.length === 0) {
+      return res.status(404).json({ error: 'User not found in organization' });
+    }
+
+    const target = targetRes.rows[0];
+    if (req.user!.role === 'org_admin' && target.role === 'org_owner') {
+      return res.status(403).json({ error: 'org_admin cannot remove an org_owner' });
+    }
+
+    if (target.role === 'org_owner') {
+      const ownerCountRes = await db.query(
+        `SELECT COUNT(*)::int as cnt FROM users WHERE org_id = $1 AND role = 'org_owner'`,
+        [req.user!.orgId]
+      );
+      if ((ownerCountRes.rows[0]?.cnt || 0) <= 1) {
+        return res.status(400).json({ error: 'Cannot remove the last org_owner from the organization' });
+      }
+    }
+
+    await db.query('DELETE FROM users WHERE id = $1 AND org_id = $2', [targetId, req.user!.orgId]);
+
+    await AuditService.log(req.user!.orgId, req.user!.id, 'user_removed', 'user', targetId, {
+      email: target.email,
+      previous_role: target.role,
+    });
+
+    res.json({ data: { message: 'User removed from organization' } });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // Get Audit Logs
 orgRouter.get('/audit-logs', requireRole(['org_admin', 'org_owner']), async (req, res) => {
   try {

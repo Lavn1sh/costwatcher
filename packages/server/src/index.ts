@@ -6,7 +6,9 @@ import { startAnomalyDetector } from './jobs/anomaly-detector';
 import { startBudgetMonitor } from './jobs/budget-monitor';
 import { startPolicyEngine } from './jobs/policy-engine';
 import { startEfficiencyRecommender } from './jobs/efficiency-recommender';
+import { startRollupReconciler, startWeeklyDigest } from './jobs/maintenance-jobs';
 import { initIngestionWorker, closeIngestionQueue, connection as redisConnection } from './jobs/queue';
+import { RealtimeService } from './services/realtime.service';
 import { db } from './db/client';
 import pinoHttp from 'pino-http';
 import { logger } from './utils/logger';
@@ -24,6 +26,7 @@ import { providersRouter } from './routes/providers';
 import { policiesRouter } from './routes/policies';
 import { budgetsRouter } from './routes/budgets';
 import { pricingRouter } from './routes/pricing';
+import { docsRouter } from './routes/docs';
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -133,6 +136,9 @@ app.get('/ready', async (_req, res) => {
   });
 });
 
+// OpenAPI 3.0 documentation
+app.use('/api/docs', docsRouter);
+
 // Register API Routes (globalLimiter + 1mb JSON limit scoped to /api so it doesn't throttle /proxy)
 app.use('/api/v1/auth', apiJsonParser, authLimiter, authRouter);
 app.use('/api/v1/dashboard', apiJsonParser, globalLimiter, dashboardRoutes);
@@ -159,6 +165,8 @@ const stopJobs = [
   startBudgetMonitor(),
   startPolicyEngine(),
   startEfficiencyRecommender(),
+  startRollupReconciler(),
+  startWeeklyDigest(),
 ];
 initIngestionWorker();
 
@@ -208,7 +216,8 @@ async function gracefulShutdown(signal: string) {
       server.close(() => resolve());
     });
 
-    // 3. Drain BullMQ ingestion worker, queue, and Redis
+    // 3. Drain Realtime SSE pub/sub, BullMQ ingestion worker, queue, and Redis
+    await RealtimeService.close();
     await closeIngestionQueue();
 
     // 4. Close Postgres connection pool

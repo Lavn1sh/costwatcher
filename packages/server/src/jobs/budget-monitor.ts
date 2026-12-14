@@ -3,14 +3,45 @@ import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
 
 /**
- * Runs hourly.
+ * Rolls over the latest recurring budget for any team that doesn't yet have a budget row
+ * for the current UTC calendar month. Safe and idempotent via ON CONFLICT DO NOTHING.
+ */
+export async function ensureCurrentMonthRecurringBudgets(): Promise<void> {
+  await db.query(`
+    INSERT INTO budgets (team_id, month, amount, alert_threshold_pct, enforcement_mode, recurring)
+    SELECT DISTINCT ON (b.team_id)
+      b.team_id,
+      date_trunc('month', now())::date,
+      b.amount,
+      b.alert_threshold_pct,
+      b.enforcement_mode,
+      true
+    FROM budgets b
+    WHERE b.recurring = true
+      AND b.month < date_trunc('month', now())::date
+      AND NOT EXISTS (
+        SELECT 1 FROM budgets cur
+        WHERE cur.team_id = b.team_id
+          AND cur.month = date_trunc('month', now())::date
+      )
+    ORDER BY b.team_id, b.month DESC
+    ON CONFLICT (team_id, month) DO NOTHING
+  `);
+}
+
+/**
+ * Runs hourly (and rolls over recurring budgets on startup).
  * Checks team spending against their monthly budgets.
  * Emits warnings at the configured threshold (default 80%) and critical alerts at 100%.
  */
 export const startBudgetMonitor = () => {
+  ensureCurrentMonthRecurringBudgets().catch((err) =>
+    console.error('[Job:BudgetMonitor] Initial recurring rollover failed:', err)
+  );
   const task = cron.schedule('0 * * * *', async () => {
     console.log('[Job:BudgetMonitor] Running budget checks...');
     try {
+      await ensureCurrentMonthRecurringBudgets();
       await runBudgetCheck();
     } catch (err) {
       console.error('[Job:BudgetMonitor] Error running budget checks:', err);

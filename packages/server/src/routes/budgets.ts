@@ -3,6 +3,7 @@ import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { AuditService } from '../services/audit.service';
 import { ProxyConfigCache } from '../proxy/proxyCache';
+import { ensureCurrentMonthRecurringBudgets } from '../jobs/budget-monitor';
 
 export const budgetsRouter = Router();
 
@@ -45,10 +46,14 @@ budgetsRouter.get('/', async (req, res) => {
       return res.status(400).json({ error: 'Invalid month format. Expected YYYY-MM.' });
     }
 
+    if (!req.query.month) {
+      await ensureCurrentMonthRecurringBudgets().catch(() => {});
+    }
+
     const params: any[] = [req.user!.orgId, monthStart];
     let query = `
       SELECT b.id, b.team_id, t.name as team_name, b.month, b.amount as budget_amount,
-             b.alert_threshold_pct, b.enforcement_mode, b.updated_at,
+             b.alert_threshold_pct, b.enforcement_mode, b.recurring, b.updated_at,
              COALESCE(SUM(d.total_cost), 0) as current_spend
       FROM budgets b
       JOIN teams t ON b.team_id = t.id
@@ -66,7 +71,7 @@ budgetsRouter.get('/', async (req, res) => {
       query += ` AND b.team_id = $${params.length}`;
     }
 
-    query += ` GROUP BY b.id, b.team_id, t.name, b.month, b.amount, b.alert_threshold_pct, b.enforcement_mode, b.updated_at
+    query += ` GROUP BY b.id, b.team_id, t.name, b.month, b.amount, b.alert_threshold_pct, b.enforcement_mode, b.recurring, b.updated_at
                ORDER BY t.name ASC`;
 
     const result = await db.query(query, params);
@@ -107,6 +112,7 @@ budgetsRouter.post('/', requireRole(['org_owner', 'org_admin', 'team_lead']), as
       amount,
       alert_threshold_pct = 80,
       enforcement_mode = 'alert',
+      recurring = true,
       month,
     } = req.body;
 
@@ -139,16 +145,17 @@ budgetsRouter.post('/', requireRole(['org_owner', 'org_admin', 'team_lead']), as
     }
 
     const result = await db.query(
-      `INSERT INTO budgets (team_id, month, amount, alert_threshold_pct, enforcement_mode)
-       VALUES ($1, $2::date, $3, $4, $5)
+      `INSERT INTO budgets (team_id, month, amount, alert_threshold_pct, enforcement_mode, recurring)
+       VALUES ($1, $2::date, $3, $4, $5, $6)
        ON CONFLICT (team_id, month)
        DO UPDATE SET
          amount = EXCLUDED.amount,
          alert_threshold_pct = EXCLUDED.alert_threshold_pct,
          enforcement_mode = EXCLUDED.enforcement_mode,
+         recurring = EXCLUDED.recurring,
          updated_at = now()
        RETURNING *`,
-      [team_id, monthStart, numericAmount.toFixed(2), Math.round(numericThreshold), enforcement_mode]
+      [team_id, monthStart, numericAmount.toFixed(2), Math.round(numericThreshold), enforcement_mode, Boolean(recurring)]
     );
 
     await ProxyConfigCache.invalidateTeamBudget(team_id);

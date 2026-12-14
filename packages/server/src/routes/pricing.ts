@@ -33,7 +33,7 @@ pricingRouter.get('/', async (req, res) => {
     let query = `
       SELECT pr.id, pr.provider_id, p.name as provider_name, p.display_name as provider_display_name,
              pr.model, pr.unit_type, pr.input_price_per_unit, pr.output_price_per_unit,
-             pr.effective_from, pr.effective_to, pr.created_at
+             pr.cached_input_price_per_unit, pr.effective_from, pr.effective_to, pr.created_at
       FROM pricing_rules pr
       JOIN providers p ON pr.provider_id = p.id
       WHERE 1=1
@@ -79,8 +79,10 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
       unit_type = 'token',
       input_price_per_unit,
       output_price_per_unit,
+      cached_input_price_per_unit,
       input_price_per_million,
       output_price_per_million,
+      cached_input_price_per_million,
       effective_from,
       effective_to = null,
     } = req.body;
@@ -95,8 +97,12 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
 
     const inputPrice = resolvePerUnitPrice(input_price_per_unit, input_price_per_million);
     const outputPrice = resolvePerUnitPrice(output_price_per_unit, output_price_per_million);
-    if (inputPrice === null || outputPrice === null) {
-      return res.status(400).json({ error: 'Valid non-negative input and output prices are required' });
+    const cachedInputPrice =
+      cached_input_price_per_unit !== undefined || cached_input_price_per_million !== undefined
+        ? resolvePerUnitPrice(cached_input_price_per_unit, cached_input_price_per_million)
+        : 0;
+    if (inputPrice === null || outputPrice === null || cachedInputPrice === null) {
+      return res.status(400).json({ error: 'Valid non-negative input, cached input, and output prices are required' });
     }
 
     let resolvedProviderId = provider_id;
@@ -120,11 +126,21 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
 
     const result = await db.query(
       `INSERT INTO pricing_rules (
-         provider_id, model, unit_type, input_price_per_unit, output_price_per_unit, effective_from, effective_to
+         provider_id, model, unit_type, input_price_per_unit, output_price_per_unit,
+         cached_input_price_per_unit, effective_from, effective_to
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
-      [resolvedProviderId, trimmedModel, unit_type, inputPrice, outputPrice, effectiveFromDate, effective_to || null]
+      [
+        resolvedProviderId,
+        trimmedModel,
+        unit_type,
+        inputPrice,
+        outputPrice,
+        cachedInputPrice,
+        effectiveFromDate,
+        effective_to || null,
+      ]
     );
 
     await AuditService.log(
@@ -155,8 +171,10 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
     const {
       input_price_per_unit,
       output_price_per_unit,
+      cached_input_price_per_unit,
       input_price_per_million,
       output_price_per_million,
+      cached_input_price_per_million,
       effective_from,
       effective_to,
     } = req.body;
@@ -175,9 +193,13 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
       output_price_per_unit !== undefined || output_price_per_million !== undefined
         ? resolvePerUnitPrice(output_price_per_unit, output_price_per_million)
         : Number(existing.output_price_per_unit);
+    const nextCachedInputPrice =
+      cached_input_price_per_unit !== undefined || cached_input_price_per_million !== undefined
+        ? resolvePerUnitPrice(cached_input_price_per_unit, cached_input_price_per_million)
+        : Number(existing.cached_input_price_per_unit || 0);
 
-    if (nextInputPrice === null || nextOutputPrice === null) {
-      return res.status(400).json({ error: 'Invalid input or output price' });
+    if (nextInputPrice === null || nextOutputPrice === null || nextCachedInputPrice === null) {
+      return res.status(400).json({ error: 'Invalid input, cached input, or output price' });
     }
 
     const nextEffectiveFrom = effective_from !== undefined ? effective_from : existing.effective_from;
@@ -187,11 +209,12 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
       `UPDATE pricing_rules
        SET input_price_per_unit = $1,
            output_price_per_unit = $2,
-           effective_from = $3,
-           effective_to = $4
-       WHERE id = $5
+           cached_input_price_per_unit = $3,
+           effective_from = $4,
+           effective_to = $5
+       WHERE id = $6
        RETURNING *`,
-      [nextInputPrice, nextOutputPrice, nextEffectiveFrom, nextEffectiveTo, req.params.id]
+      [nextInputPrice, nextOutputPrice, nextCachedInputPrice, nextEffectiveFrom, nextEffectiveTo, req.params.id]
     );
 
     await AuditService.log(

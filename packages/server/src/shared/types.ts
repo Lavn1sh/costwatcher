@@ -5,6 +5,7 @@ export interface PricingRule {
   unit_type: 'token' | 'message' | 'minute' | 'segment';
   input_price_per_unit: string | number; // pg returns numeric as string
   output_price_per_unit: string | number;
+  cached_input_price_per_unit?: string | number;
   effective_from: Date;
   effective_to: Date | null;
 }

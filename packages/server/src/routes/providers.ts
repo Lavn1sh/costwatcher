@@ -7,7 +7,41 @@ import { ProxyConfigCache } from '../proxy/proxyCache';
 
 export const providersRouter = Router();
 
-const SUPPORTED_PROVIDERS = ['openai', 'anthropic', 'gemini', 'groq'];
+export const SUPPORTED_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'gemini',
+  'groq',
+  'openrouter',
+  'together',
+  'deepseek',
+  'custom',
+];
+
+function isBlockedPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === 'localhost' || h === '::1' || h === '[::1]' || h === 'metadata.google.internal') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h) || /^0\./.test(h)) return true;
+  const match172 = /^172\.(\d+)\./.exec(h);
+  if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) return true;
+  return false;
+}
+
+function validateCustomBaseUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const allowPrivate = process.env.ALLOW_PRIVATE_PROVIDER_URLS === 'true';
+    if (parsed.protocol !== 'https:' && !(allowPrivate && parsed.protocol === 'http:')) {
+      return null;
+    }
+    if (!allowPrivate && isBlockedPrivateHost(parsed.hostname)) {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
 
 providersRouter.use(requireAuth);
 
@@ -15,9 +49,10 @@ providersRouter.use(requireAuth);
 providersRouter.get('/', async (req, res) => {
   try {
     const result = await db.query(
-      `SELECT id, provider, team_id, created_at, updated_at 
+      `SELECT id, provider, team_id, custom_base_url, created_at, updated_at 
        FROM provider_keys 
-       WHERE org_id = $1`,
+       WHERE org_id = $1
+       ORDER BY provider ASC`,
       [req.user!.orgId]
     );
     res.json({ data: result.rows });
@@ -30,13 +65,26 @@ providersRouter.get('/', async (req, res) => {
 // Connect a new provider
 providersRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res) => {
   try {
-    const { provider, api_key, team_id } = req.body;
+    const { provider, api_key, team_id, custom_base_url } = req.body;
     if (!provider || !api_key) {
       return res.status(400).json({ error: 'Provider and api_key are required' });
     }
     if (!SUPPORTED_PROVIDERS.includes(provider)) {
       return res.status(400).json({ error: `Unsupported provider. Must be one of: ${SUPPORTED_PROVIDERS.join(', ')}` });
     }
+
+    let normalizedBaseUrl: string | null = null;
+    if (custom_base_url && typeof custom_base_url === 'string' && custom_base_url.trim()) {
+      normalizedBaseUrl = validateCustomBaseUrl(custom_base_url);
+      if (!normalizedBaseUrl) {
+        return res.status(400).json({
+          error: 'Invalid custom_base_url. Must be a valid public HTTPS URL (set ALLOW_PRIVATE_PROVIDER_URLS=true for local/private gateways).',
+        });
+      }
+    } else if (provider === 'custom') {
+      return res.status(400).json({ error: 'custom_base_url is required when provider is "custom"' });
+    }
+
     if (team_id) {
       const teamCheck = await db.query('SELECT 1 FROM teams WHERE id = $1 AND org_id = $2', [team_id, req.user!.orgId]);
       if (teamCheck.rowCount === 0) {
@@ -47,12 +95,12 @@ providersRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, r
     const encryptedKey = EncryptionService.encrypt(api_key);
 
     const result = await db.query(
-      `INSERT INTO provider_keys (org_id, team_id, provider, encrypted_key)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO provider_keys (org_id, team_id, provider, encrypted_key, custom_base_url)
+       VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (org_id, provider) WHERE team_id IS NULL
-       DO UPDATE SET encrypted_key = EXCLUDED.encrypted_key, updated_at = now()
-       RETURNING id, provider, team_id, created_at, updated_at`,
-      [req.user!.orgId, team_id || null, provider, encryptedKey]
+       DO UPDATE SET encrypted_key = EXCLUDED.encrypted_key, custom_base_url = EXCLUDED.custom_base_url, updated_at = now()
+       RETURNING id, provider, team_id, custom_base_url, created_at, updated_at`,
+      [req.user!.orgId, team_id || null, provider, encryptedKey, normalizedBaseUrl]
     );
 
     await ProxyConfigCache.invalidateProviderKey(req.user!.orgId, provider);
@@ -60,18 +108,23 @@ providersRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, r
     await AuditService.log(req.user!.orgId, req.user!.id, 'provider_key_connected', 'provider_key', result.rows[0].id, {
       provider,
       team_id: team_id || null,
+      custom_base_url: normalizedBaseUrl,
     });
 
     res.json({ data: result.rows[0] });
   } catch (err: any) {
     // Handle the other unique constraint (org_id, team_id, provider)
     if (err.code === '23505') {
-      const { provider, api_key, team_id } = req.body;
+      const { provider, api_key, team_id, custom_base_url } = req.body;
+      const normalizedBaseUrl =
+        custom_base_url && typeof custom_base_url === 'string' && custom_base_url.trim()
+          ? validateCustomBaseUrl(custom_base_url)
+          : null;
       const updateRes = await db.query(
-        `UPDATE provider_keys SET encrypted_key = $1, updated_at = now() 
-         WHERE org_id = $2 AND team_id = $3 AND provider = $4 
-         RETURNING id, provider, team_id, created_at, updated_at`,
-        [EncryptionService.encrypt(api_key), req.user!.orgId, team_id, provider]
+        `UPDATE provider_keys SET encrypted_key = $1, custom_base_url = $2, updated_at = now() 
+         WHERE org_id = $3 AND team_id = $4 AND provider = $5 
+         RETURNING id, provider, team_id, custom_base_url, created_at, updated_at`,
+        [EncryptionService.encrypt(api_key), normalizedBaseUrl, req.user!.orgId, team_id, provider]
       );
       await ProxyConfigCache.invalidateProviderKey(req.user!.orgId, provider);
       await AuditService.log(req.user!.orgId, req.user!.id, 'provider_key_updated', 'provider_key', updateRes.rows[0]?.id || null, {

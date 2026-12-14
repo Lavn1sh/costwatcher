@@ -19,6 +19,7 @@ export function Settings() {
   
   const [newProvider, setNewProvider] = useState('openai');
   const [newApiKey, setNewApiKey] = useState('');
+  const [newCustomBaseUrl, setNewCustomBaseUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'security'>(
@@ -38,6 +39,7 @@ export function Settings() {
   const [ruleProvider, setRuleProvider] = useState('openai');
   const [ruleModel, setRuleModel] = useState('');
   const [ruleInputPerMillion, setRuleInputPerMillion] = useState('');
+  const [ruleCachedInputPerMillion, setRuleCachedInputPerMillion] = useState('');
   const [ruleOutputPerMillion, setRuleOutputPerMillion] = useState('');
   const [pricingMessage, setPricingMessage] = useState('');
 
@@ -81,6 +83,7 @@ export function Settings() {
           provider: ruleProvider,
           model: ruleModel.trim(),
           input_price_per_million: Number(ruleInputPerMillion),
+          cached_input_price_per_million: ruleCachedInputPerMillion ? Number(ruleCachedInputPerMillion) : 0,
           output_price_per_million: Number(ruleOutputPerMillion),
         }),
       });
@@ -91,6 +94,7 @@ export function Settings() {
       }
       setRuleModel('');
       setRuleInputPerMillion('');
+      setRuleCachedInputPerMillion('');
       setRuleOutputPerMillion('');
       setPricingMessage('Pricing rule added.');
       fetchPricingRules();
@@ -206,10 +210,15 @@ export function Settings() {
       const res = await fetch('/api/v1/providers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ provider: newProvider, api_key: newApiKey })
+        body: JSON.stringify({
+          provider: newProvider,
+          api_key: newApiKey,
+          ...(newCustomBaseUrl.trim() ? { custom_base_url: newCustomBaseUrl.trim() } : {}),
+        })
       });
       if (res.ok) {
         setNewApiKey('');
+        setNewCustomBaseUrl('');
         toast.success(`${newProvider} API key connected`);
         fetchData();
       } else {
@@ -359,6 +368,7 @@ export function Settings() {
                   <Text type="body" weight="semibold" style={{textTransform: 'capitalize'}}>{p.provider}</Text>
                   <Text type="supporting" color="secondary">
                     {p.team_id ? `Scoped to Team: ${p.team_id}` : 'Organization-wide Default'}
+                    {p.custom_base_url ? ` • ${p.custom_base_url}` : ''}
                   </Text>
                 </VStack>
               </HStack>
@@ -369,33 +379,46 @@ export function Settings() {
         </VStack>
 
         <form onSubmit={connectProvider}>
-          <HStack gap={4} vAlign="end">
-            <div style={{ width: 200 }}>
-              <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
-              <select 
-                value={newProvider}
-                onChange={(e: any) => setNewProvider(e.target.value)}
-                style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
-              >
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="groq">Groq</option>
-              </select>
-            </div>
-            <div style={{ flex: 1 }}>
-              <TextInput 
-                label="API Key" 
-                type="password"
-                value={newApiKey} 
-                onChange={setNewApiKey} 
-                placeholder={`sk-...`}
-                isRequired 
-              />
-            </div>
+          <VStack gap={3}>
+            <HStack gap={4} vAlign="end">
+              <div style={{ width: 220 }}>
+                <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
+                <select 
+                  value={newProvider}
+                  onChange={(e: any) => setNewProvider(e.target.value)}
+                  style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 6, backgroundColor: 'transparent' }}
+                >
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="groq">Groq</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="together">Together AI</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="custom">Custom OpenAI-Compatible</option>
+                </select>
+              </div>
+              <div style={{ flex: 1 }}>
+                <TextInput 
+                  label="API Key" 
+                  type="password"
+                  value={newApiKey} 
+                  onChange={setNewApiKey} 
+                  placeholder="sk-..."
+                  isRequired 
+                />
+              </div>
               <Button type="submit" variant="primary" label={isSubmitting ? "Connecting..." : "Connect Provider"} />
             </HStack>
-          </form>
+            <TextInput
+              label={newProvider === 'custom' ? 'Custom Base URL (Required)' : 'Custom Base URL (Optional — e.g. Azure OpenAI / vLLM)'}
+              value={newCustomBaseUrl}
+              onChange={setNewCustomBaseUrl}
+              placeholder="https://my-gateway.example.com/v1"
+              isRequired={newProvider === 'custom'}
+            />
+          </VStack>
+        </form>
         </Card>
         </>
       )}
@@ -421,6 +444,10 @@ export function Settings() {
                       <option value="anthropic">Anthropic</option>
                       <option value="gemini">Google Gemini</option>
                       <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="together">Together AI</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="custom">Custom</option>
                     </select>
                   </div>
                   <div style={{ flex: 2 }}>
@@ -428,6 +455,9 @@ export function Settings() {
                   </div>
                   <div style={{ flex: 1 }}>
                     <TextInput label="Input ($ / 1M)" value={ruleInputPerMillion} onChange={setRuleInputPerMillion} placeholder="2.50" isRequired />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <TextInput label="Cached ($ / 1M)" value={ruleCachedInputPerMillion} onChange={setRuleCachedInputPerMillion} placeholder="1.25" />
                   </div>
                   <div style={{ flex: 1 }}>
                     <TextInput label="Output ($ / 1M)" value={ruleOutputPerMillion} onChange={setRuleOutputPerMillion} placeholder="10.00" isRequired />
@@ -454,6 +484,10 @@ export function Settings() {
                 <option value="anthropic">Anthropic</option>
                 <option value="gemini">Google Gemini</option>
                 <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="together">Together AI</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="custom">Custom</option>
               </select>
             </HStack>
 
@@ -463,6 +497,7 @@ export function Settings() {
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Provider</Text></th>
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Model</Text></th>
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Input ($ / 1M)</Text></th>
+                  <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Cached ($ / 1M)</Text></th>
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Output ($ / 1M)</Text></th>
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Effective From</Text></th>
                   <th style={{ padding: '10px 8px' }}><Text type="supporting" weight="semibold">Actions</Text></th>
@@ -476,6 +511,13 @@ export function Settings() {
                       <td style={{ padding: '10px 8px' }}><Text type="body">{r.provider_display_name || r.provider_name}</Text></td>
                       <td style={{ padding: '10px 8px' }}><Text type="body" weight="semibold">{r.model}</Text></td>
                       <td style={{ padding: '10px 8px' }}><Text type="body">${(Number(r.input_price_per_unit) * 1_000_000).toFixed(3)}</Text></td>
+                      <td style={{ padding: '10px 8px' }}>
+                        <Text type="supporting" color="secondary">
+                          {Number(r.cached_input_price_per_unit || 0) > 0
+                            ? `$${(Number(r.cached_input_price_per_unit) * 1_000_000).toFixed(3)}`
+                            : '—'}
+                        </Text>
+                      </td>
                       <td style={{ padding: '10px 8px' }}><Text type="body">${(Number(r.output_price_per_unit) * 1_000_000).toFixed(3)}</Text></td>
                       <td style={{ padding: '10px 8px' }}><Text type="supporting" color="secondary">{new Date(r.effective_from).toISOString().split('T')[0]}</Text></td>
                       <td style={{ padding: '10px 8px' }}>

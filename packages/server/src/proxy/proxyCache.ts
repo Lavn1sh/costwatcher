@@ -13,6 +13,11 @@ export interface CachedTeamCacheSettings {
   cacheTtlSeconds: number;
 }
 
+export interface CachedProviderConnection {
+  encryptedKey: string;
+  customBaseUrl: string | null;
+}
+
 const BUDGET_TTL_SECONDS = 15;
 const TEAM_CACHE_TTL_SECONDS = 300;
 const PROVIDER_KEY_TTL_SECONDS = 300;
@@ -101,45 +106,87 @@ export class ProxyConfigCache {
   }
 
   // ---------------------------------------------------------------------------
-  // Encrypted Provider Key (stores ciphertext only, never plaintext, in Redis)
+  // Encrypted Provider Connection (ciphertext + optional custom_base_url)
   // Uses a per-(org, provider) version counter for O(1) invalidation across teams.
   // ---------------------------------------------------------------------------
-  static async getEncryptedProviderKey(
+  static async getProviderConnection(
     orgId: string,
     teamId: string,
     provider: string
-  ): Promise<string | null> {
+  ): Promise<CachedProviderConnection | null> {
     const versionKey = `proxy:provider-ver:${orgId}:${provider}`;
     let version = '0';
     try {
       version = (await redis.get(versionKey)) || '0';
-      const cacheKey = `proxy:provider-key:${orgId}:${teamId}:${provider}:v${version}`;
+      const cacheKey = `proxy:provider-conn:${orgId}:${teamId}:${provider}:v${version}`;
       const cached = await redis.get(cacheKey);
       if (cached !== null) {
-        return cached === '__NONE__' ? null : cached;
+        return cached === '__NONE__' ? null : (JSON.parse(cached) as CachedProviderConnection);
       }
     } catch {
       // Fall back to Postgres
     }
 
     const keyRes = await db.query(
-      `SELECT encrypted_key FROM provider_keys
+      `SELECT encrypted_key, custom_base_url FROM provider_keys
        WHERE org_id = $1 AND provider = $2 AND (team_id = $3 OR team_id IS NULL)
        ORDER BY team_id NULLS LAST LIMIT 1`,
       [orgId, provider, teamId]
     );
 
-    const encryptedKey: string | null = keyRes.rows[0]?.encrypted_key ?? null;
-    const cacheKey = `proxy:provider-key:${orgId}:${teamId}:${provider}:v${version}`;
+    const conn: CachedProviderConnection | null =
+      keyRes.rows.length > 0
+        ? {
+            encryptedKey: keyRes.rows[0].encrypted_key,
+            customBaseUrl: keyRes.rows[0].custom_base_url || null,
+          }
+        : null;
+
+    const cacheKey = `proxy:provider-conn:${orgId}:${teamId}:${provider}:v${version}`;
     redis
-      .set(cacheKey, encryptedKey ?? '__NONE__', 'EX', PROVIDER_KEY_TTL_SECONDS)
+      .set(cacheKey, conn ? JSON.stringify(conn) : '__NONE__', 'EX', PROVIDER_KEY_TTL_SECONDS)
       .catch(() => {});
 
-    return encryptedKey;
+    return conn;
+  }
+
+  static async getEncryptedProviderKey(
+    orgId: string,
+    teamId: string,
+    provider: string
+  ): Promise<string | null> {
+    const conn = await this.getProviderConnection(orgId, teamId, provider);
+    return conn ? conn.encryptedKey : null;
   }
 
   static async invalidateProviderKey(orgId: string, provider: string): Promise<void> {
     const versionKey = `proxy:provider-ver:${orgId}:${provider}`;
     await redis.incr(versionKey).catch(() => {});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-Key Fixed-Window RPM Limiter
+  // ---------------------------------------------------------------------------
+  static async checkKeyRateLimit(
+    keyId: string,
+    rpmLimit: number
+  ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+    const currentMinute = Math.floor(Date.now() / 60000);
+    const redisKey = `proxy:rpm:${keyId}:${currentMinute}`;
+    const secondsLeft = Math.max(1, 60 - (Math.floor(Date.now() / 1000) % 60));
+    try {
+      const count = await redis.incr(redisKey);
+      if (count === 1) {
+        await redis.expire(redisKey, 70);
+      }
+      return {
+        allowed: count <= rpmLimit,
+        remaining: Math.max(0, rpmLimit - count),
+        retryAfterSeconds: secondsLeft,
+      };
+    } catch {
+      // Fail open if Redis is temporarily unavailable
+      return { allowed: true, remaining: rpmLimit, retryAfterSeconds: 0 };
+    }
   }
 }
