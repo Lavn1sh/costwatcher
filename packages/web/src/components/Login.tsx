@@ -4,9 +4,19 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { Button } from '@astryxdesign/core/Button';
 import { VStack, HStack } from '@astryxdesign/core/Layout';
 import { Text, Heading } from '@astryxdesign/core/Text';
+import { Icon } from '@astryxdesign/core/Icon';
+import { CurrencyDollarIcon, MoonIcon, SunIcon } from '@heroicons/react/24/outline';
 import { useAuth } from '../contexts/AuthContext';
 
-export const Login = ({ resetToken }: { resetToken?: string | null }) => {
+export const Login = ({
+  resetToken,
+  mode = 'light',
+  onToggleMode,
+}: {
+  resetToken?: string | null;
+  mode?: 'light' | 'dark';
+  onToggleMode?: () => void;
+}) => {
   const { login } = useAuth();
   const [view, setView] = useState<'login' | 'register' | 'forgot' | 'reset'>(
     resetToken ? 'reset' : 'login'
@@ -18,11 +28,13 @@ export const Login = ({ resetToken }: { resetToken?: string | null }) => {
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setInfoMessage('');
+    setIsSubmitting(true);
 
     try {
       if (view === 'forgot') {
@@ -79,21 +91,54 @@ export const Login = ({ resetToken }: { resetToken?: string | null }) => {
       login(data.data.token, data.data.user);
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
-    <div style={{ height: '100svh', width: '100vw', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--cw-bg)', padding: 16, boxSizing: 'border-box' }}>
+    <div
+      style={{
+        minHeight: '100svh',
+        width: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'var(--cw-bg)',
+        padding: 16,
+        boxSizing: 'border-box',
+        position: 'relative',
+      }}
+    >
+      {onToggleMode && (
+        <div style={{ position: 'absolute', top: 16, right: 16 }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            label={mode === 'light' ? 'Dark Mode' : 'Light Mode'}
+            icon={<Icon icon={mode === 'light' ? MoonIcon : SunIcon} size="sm" />}
+            onClick={onToggleMode}
+          />
+        </div>
+      )}
+
       <Card style={{ width: '100%', maxWidth: 420, boxShadow: 'var(--cw-shadow)' }}>
         <form onSubmit={handleSubmit}>
           <VStack gap={4} padding={6}>
             <HStack gap={3} vAlign="center">
-              <div className="cw-logo-mark" style={{ width: 34, height: 34, fontSize: 16, fontWeight: 800 }}>$</div>
+              <div className="cw-logo-mark" style={{ width: 34, height: 34 }}>
+                <CurrencyDollarIcon style={{ width: 20, height: 20 }} />
+              </div>
               <VStack gap={0}>
-                <Text type="body" weight="semibold">CostWatcher</Text>
-                <Text type="supporting" color="secondary">AI FinOps & LLM Gateway</Text>
+                <Text type="body" weight="semibold">
+                  CostWatcher
+                </Text>
+                <Text type="supporting" color="secondary">
+                  AI FinOps &amp; LLM Gateway
+                </Text>
               </VStack>
             </HStack>
+
             <Heading level={3}>
               {view === 'register'
                 ? 'Create an Account'
@@ -101,7 +146,7 @@ export const Login = ({ resetToken }: { resetToken?: string | null }) => {
                   ? 'Reset Your Password'
                   : view === 'reset'
                     ? 'Choose a New Password'
-                    : 'Welcome to CostWatcher'}
+                    : 'Sign in to CostWatcher'}
             </Heading>
 
             {view === 'register' && (
@@ -135,44 +180,57 @@ export const Login = ({ resetToken }: { resetToken?: string | null }) => {
               </HStack>
             )}
 
-            {error && <Text type="body" style={{ color: '#ef4444' }}>{error}</Text>}
-            {infoMessage && <Text type="body" style={{ color: '#10b981' }}>{infoMessage}</Text>}
+            {error && (
+              <div className="cw-alert cw-alert--error" role="alert">
+                {error}
+              </div>
+            )}
+            {infoMessage && (
+              <div className="cw-alert cw-alert--success" role="status">
+                {infoMessage}
+              </div>
+            )}
 
             <Button
               type="submit"
               variant="primary"
+              width="100%"
+              isLoading={isSubmitting}
               label={
                 view === 'register'
-                  ? 'Sign Up'
+                  ? 'Create Organization'
                   : view === 'forgot'
                     ? 'Send Reset Link'
                     : view === 'reset'
                       ? 'Reset Password'
-                      : 'Log In'
+                      : 'Sign In'
               }
-              style={{ width: '100%' }}
             />
 
             {view === 'login' && (
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => { setError(''); setInfoMessage(''); setView('forgot'); }}
+                width="100%"
+                onClick={() => {
+                  setError('');
+                  setInfoMessage('');
+                  setView('forgot');
+                }}
                 label="Forgot password?"
-                style={{ width: '100%' }}
               />
             )}
 
             <Button
               type="button"
               variant="ghost"
+              width="100%"
               onClick={() => {
                 setError('');
                 setInfoMessage('');
                 setView(view === 'login' ? 'register' : 'login');
               }}
-              label={view === 'login' ? "Don't have an account? Sign up" : 'Back to Log In'}
-              style={{ width: '100%' }}
+              label={view === 'login' ? "Don't have an account? Sign up" : 'Back to Sign In'}
             />
           </VStack>
         </form>

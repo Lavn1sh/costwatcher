@@ -1,13 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { EmptyState, ErrorBanner, FieldLabel, InlineConfirm, SkeletonRows } from './ui';
 import { Card } from '@astryxdesign/core/Card';
 import { Button } from '@astryxdesign/core/Button';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { VStack, HStack } from '@astryxdesign/core/Layout';
 import { Text, Heading } from '@astryxdesign/core/Text';
 import { Icon } from '@astryxdesign/core/Icon';
-import { TrashIcon, LinkIcon } from '@heroicons/react/24/outline';
+import { LinkIcon } from '@heroicons/react/24/outline';
 
 export function Settings() {
   const { token, user } = useAuth();
@@ -16,16 +17,19 @@ export function Settings() {
   const [org, setOrg] = useState<any>(null);
   const [providers, setProviders] = useState<any[]>([]);
   const [loading, setLoading] = useState(isOrgAdmin);
-  
+  const [loadError, setLoadError] = useState('');
+
   const [newProvider, setNewProvider] = useState('openai');
   const [newApiKey, setNewApiKey] = useState('');
   const [newCustomBaseUrl, setNewCustomBaseUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'security'>(
     isOrgAdmin ? 'general' : 'security'
   );
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -35,46 +39,78 @@ export function Settings() {
 
   // Pricing Rules state
   const [pricingRules, setPricingRules] = useState<any[]>([]);
+  const [pricingLoading, setPricingLoading] = useState(false);
   const [pricingProviderFilter, setPricingProviderFilter] = useState('all');
   const [ruleProvider, setRuleProvider] = useState('openai');
   const [ruleModel, setRuleModel] = useState('');
   const [ruleInputPerMillion, setRuleInputPerMillion] = useState('');
   const [ruleCachedInputPerMillion, setRuleCachedInputPerMillion] = useState('');
   const [ruleOutputPerMillion, setRuleOutputPerMillion] = useState('');
-  const [pricingMessage, setPricingMessage] = useState('');
+  const [isSavingRule, setIsSavingRule] = useState(false);
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
 
-  const fetchPricingRules = async () => {
+  const fetchPricingRules = useCallback(async () => {
+    setPricingLoading(true);
     try {
       const res = await fetch('/api/v1/pricing-rules', { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
-      if (data.data?.rules) {
-        setPricingRules(data.data.rules);
-      }
-    } catch (err) {
-      console.error(err);
+      if (data.data?.rules) setPricingRules(data.data.rules);
+    } catch {
+      toast.error('Failed to load pricing catalog');
+    } finally {
+      setPricingLoading(false);
     }
-  };
+  }, [token, toast]);
 
-  const fetchAuditLogs = async () => {
+  const fetchAuditLogs = useCallback(async () => {
+    setAuditLoading(true);
     try {
       const res = await fetch('/api/v1/org/audit-logs', { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
-      if (data.data) {
-        setAuditLogs(data.data);
-      }
-    } catch (err) {
-      console.error(err);
+      if (data.data) setAuditLogs(data.data);
+    } catch {
+      toast.error('Failed to load audit logs');
+    } finally {
+      setAuditLoading(false);
     }
-  };
+  }, [token, toast]);
+
+  const fetchData = useCallback(async () => {
+    setLoadError('');
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const [orgRes, provRes] = await Promise.all([
+        fetch('/api/v1/org/settings', { headers }),
+        fetch('/api/v1/providers', { headers }),
+      ]);
+      if (!orgRes.ok || !provRes.ok) throw new Error('Failed to load settings');
+      const [orgData, provData] = await Promise.all([orgRes.json(), provRes.json()]);
+
+      if (orgData.data) setOrg(orgData.data.organization);
+      if (provData.data) setProviders(provData.data);
+    } catch {
+      setLoadError('Unable to load organization settings.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
 
   useEffect(() => {
-    if (activeTab === 'audit') fetchAuditLogs();
-    if (activeTab === 'pricing') fetchPricingRules();
-  }, [activeTab, token]);
+    if (isOrgAdmin) {
+      fetchData();
+    } else {
+      setLoading(false);
+    }
+  }, [fetchData, isOrgAdmin]);
+
+  useEffect(() => {
+    if (activeTab === 'audit' && isOrgAdmin) fetchAuditLogs();
+    if (activeTab === 'pricing' && isOrgAdmin) fetchPricingRules();
+  }, [activeTab, isOrgAdmin, fetchAuditLogs, fetchPricingRules]);
 
   const createPricingRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPricingMessage('');
+    setIsSavingRule(true);
     try {
       const res = await fetch('/api/v1/pricing-rules', {
         method: 'POST',
@@ -87,25 +123,25 @@ export function Settings() {
           output_price_per_million: Number(ruleOutputPerMillion),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setPricingMessage(data.error || 'Failed to add pricing rule');
+        toast.error(data.error || 'Failed to add pricing rule');
         return;
       }
       setRuleModel('');
       setRuleInputPerMillion('');
       setRuleCachedInputPerMillion('');
       setRuleOutputPerMillion('');
-      setPricingMessage('Pricing rule added.');
+      toast.success('Pricing rule saved');
       fetchPricingRules();
-    } catch (err) {
-      console.error(err);
-      setPricingMessage('Failed to add pricing rule');
+    } catch {
+      toast.error('Failed to add pricing rule');
+    } finally {
+      setIsSavingRule(false);
     }
   };
 
   const retirePricingRule = async (id: string) => {
-    setPricingMessage('');
     const today = new Date().toISOString().split('T')[0];
     try {
       const res = await fetch(`/api/v1/pricing-rules/${id}`, {
@@ -114,60 +150,34 @@ export function Settings() {
         body: JSON.stringify({ effective_to: today }),
       });
       if (res.ok) {
+        toast.success('Pricing rule retired');
         fetchPricingRules();
+      } else {
+        toast.error('Failed to retire pricing rule');
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
+      toast.error('Failed to retire pricing rule');
     }
   };
 
   const deletePricingRule = async (id: string) => {
-    setPricingMessage('');
     try {
       const res = await fetch(`/api/v1/pricing-rules/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      setConfirmDeleteRuleId(null);
       if (!res.ok) {
-        setPricingMessage(data.error || 'Could not delete pricing rule');
+        toast.error(data.error || 'Could not delete pricing rule');
         return;
       }
+      toast.success('Pricing rule deleted');
       fetchPricingRules();
-    } catch (err) {
-      console.error(err);
+    } catch {
+      toast.error('Could not delete pricing rule');
     }
   };
-
-  const fetchData = async () => {
-    try {
-      const [orgRes, provRes] = await Promise.all([
-        fetch('/api/v1/org/settings', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/v1/providers', { headers: { Authorization: `Bearer ${token}` } })
-      ]);
-      const orgData = await orgRes.json();
-      const provData = await provRes.json();
-      
-      if (orgData.data) {
-        setOrg(orgData.data.organization);
-      }
-      if (provData.data) {
-        setProviders(provData.data);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (isOrgAdmin) {
-      fetchData();
-    } else {
-      setLoading(false);
-    }
-  }, [token, isOrgAdmin]);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,7 +197,7 @@ export function Settings() {
         credentials: 'include',
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         toast.error(data.error || 'Failed to update password');
         return;
@@ -214,7 +224,7 @@ export function Settings() {
           provider: newProvider,
           api_key: newApiKey,
           ...(newCustomBaseUrl.trim() ? { custom_base_url: newCustomBaseUrl.trim() } : {}),
-        })
+        }),
       });
       if (res.ok) {
         setNewApiKey('');
@@ -222,11 +232,10 @@ export function Settings() {
         toast.success(`${newProvider} API key connected`);
         fetchData();
       } else {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         toast.error(data.error || 'Failed to connect provider');
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
       toast.error('Failed to connect provider');
     } finally {
       setIsSubmitting(false);
@@ -237,208 +246,277 @@ export function Settings() {
     try {
       const res = await fetch(`/api/v1/providers/${id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
       });
+      setConfirmDisconnectId(null);
       if (res.ok) {
         toast.success('Provider disconnected');
         fetchData();
+      } else {
+        toast.error('Failed to disconnect provider');
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
+      toast.error('Failed to disconnect provider');
     }
   };
 
-  if (loading) return <Text type="body">Loading settings...</Text>;
+  if (loading) {
+    return (
+      <VStack gap={5} style={{ maxWidth: 1000 }}>
+        <Card padding={6}>
+          <SkeletonRows rows={4} height={48} />
+        </Card>
+      </VStack>
+    );
+  }
+
+  const filteredPricingRules = pricingRules.filter(
+    (r) => pricingProviderFilter === 'all' || r.provider_name === pricingProviderFilter
+  );
 
   return (
-    <VStack gap={6} style={{ maxWidth: 1000, margin: '0 auto' }}>
-      <HStack hAlign="between" vAlign="center">
-        <VStack gap={1}>
-          <Heading level={2}>{isOrgAdmin ? 'Organization Settings' : 'Account Settings'}</Heading>
-          <Text type="supporting" color="secondary">
-            {isOrgAdmin
-              ? 'Manage your organization profile, provider integrations, pricing catalog, and account security.'
-              : 'Manage your account password and security settings.'}
-          </Text>
-        </VStack>
-      </HStack>
+    <VStack gap={5} style={{ maxWidth: 1040 }}>
+      <Text type="supporting" color="secondary">
+        {isOrgAdmin
+          ? 'Manage your organization profile, encrypted upstream provider keys, pricing catalog, and account security.'
+          : 'Manage your account password and security settings.'}
+      </Text>
 
-      <HStack gap={4} style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 16 }}>
+      {loadError && <ErrorBanner message={loadError} onRetry={fetchData} />}
+
+      <HStack
+        gap={2}
+        style={{ borderBottom: '1px solid var(--cw-border)', paddingBottom: 14, flexWrap: 'wrap' }}
+      >
         {isOrgAdmin && (
           <>
-            <Button 
-              variant={activeTab === 'general' ? 'primary' : 'ghost'} 
-              label="General" 
-              onClick={() => setActiveTab('general')} 
+            <Button
+              size="sm"
+              variant={activeTab === 'general' ? 'primary' : 'ghost'}
+              label="General"
+              onClick={() => setActiveTab('general')}
             />
-            <Button 
-              variant={activeTab === 'pricing' ? 'primary' : 'ghost'} 
-              label="Model Pricing" 
-              onClick={() => setActiveTab('pricing')} 
+            <Button
+              size="sm"
+              variant={activeTab === 'pricing' ? 'primary' : 'ghost'}
+              label="Model Pricing"
+              onClick={() => setActiveTab('pricing')}
             />
-            <Button 
-              variant={activeTab === 'audit' ? 'primary' : 'ghost'} 
-              label="Audit Logs" 
-              onClick={() => setActiveTab('audit')} 
+            <Button
+              size="sm"
+              variant={activeTab === 'audit' ? 'primary' : 'ghost'}
+              label="Audit Logs"
+              onClick={() => setActiveTab('audit')}
             />
           </>
         )}
-        <Button 
-          variant={activeTab === 'security' ? 'primary' : 'ghost'} 
-          label="Security" 
-          onClick={() => setActiveTab('security')} 
+        <Button
+          size="sm"
+          variant={activeTab === 'security' ? 'primary' : 'ghost'}
+          label="Security"
+          onClick={() => setActiveTab('security')}
         />
       </HStack>
 
       {activeTab === 'security' && (
         <Card padding={6}>
-          <Heading level={4} style={{ marginBottom: 8 }}>Change Password</Heading>
-          <Text type="supporting" color="secondary" style={{ marginBottom: 20 }}>
-            Updating your password immediately revokes refresh sessions on other devices.
-          </Text>
-          <form onSubmit={handleChangePassword} style={{ maxWidth: 420 }}>
-            <VStack gap={4}>
-              <TextInput
-                label="Current Password"
-                type="password"
-                value={currentPassword}
-                onChange={setCurrentPassword}
-                isRequired
-              />
-              <TextInput
-                label="New Password (min 8 chars)"
-                type="password"
-                value={newPassword}
-                onChange={setNewPassword}
-                isRequired
-              />
-              <TextInput
-                label="Confirm New Password"
-                type="password"
-                value={confirmPassword}
-                onChange={setConfirmPassword}
-                isRequired
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                label={isChangingPassword ? 'Updating...' : 'Update Password'}
-                style={{ alignSelf: 'flex-start' }}
-              />
+          <VStack gap={4} style={{ maxWidth: 420 }}>
+            <VStack gap={1}>
+              <Heading level={4}>Change Password</Heading>
+              <Text type="supporting" color="secondary">
+                Updating your password immediately revokes refresh sessions on other devices.
+              </Text>
             </VStack>
-          </form>
+            <form onSubmit={handleChangePassword}>
+              <VStack gap={4}>
+                <TextInput
+                  label="Current Password"
+                  type="password"
+                  value={currentPassword}
+                  onChange={setCurrentPassword}
+                  isRequired
+                />
+                <TextInput
+                  label="New Password (min 8 chars)"
+                  type="password"
+                  value={newPassword}
+                  onChange={setNewPassword}
+                  isRequired
+                />
+                <TextInput
+                  label="Confirm New Password"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={setConfirmPassword}
+                  isRequired
+                />
+                <div>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    label="Update Password"
+                    isLoading={isChangingPassword}
+                  />
+                </div>
+              </VStack>
+            </form>
+          </VStack>
         </Card>
       )}
 
       {isOrgAdmin && activeTab === 'general' && (
         <>
           <Card padding={6}>
-            <Heading level={4} style={{ marginBottom: 16 }}>Organization Profile</Heading>
-        {org && (
-          <VStack gap={4}>
-            <VStack gap={1}>
-              <Text type="supporting" color="secondary">Organization Name</Text>
-              <Text type="body" weight="semibold">{org.name}</Text>
+            <VStack gap={4}>
+              <Heading level={4}>Organization Profile</Heading>
+              {org && (
+                <div className="cw-kpi-grid">
+                  <VStack gap={1}>
+                    <Text type="supporting" color="secondary">
+                      Organization Name
+                    </Text>
+                    <Text type="body" weight="semibold">
+                      {org.name}
+                    </Text>
+                  </VStack>
+                  <VStack gap={1}>
+                    <Text type="supporting" color="secondary">
+                      Organization Slug
+                    </Text>
+                    <Text type="body" weight="semibold">
+                      {org.slug}
+                    </Text>
+                  </VStack>
+                  <VStack gap={1}>
+                    <Text type="supporting" color="secondary">
+                      Organization ID
+                    </Text>
+                    <code className="cw-inline-code">{org.id}</code>
+                  </VStack>
+                </div>
+              )}
             </VStack>
-            <VStack gap={1}>
-              <Text type="supporting" color="secondary">Organization Slug</Text>
-              <Text type="body" weight="semibold">{org.slug}</Text>
-            </VStack>
-            <VStack gap={1}>
-              <Text type="supporting" color="secondary">Organization ID</Text>
-              <Text type="supporting" color="secondary">{org.id}</Text>
-            </VStack>
-          </VStack>
-        )}
-      </Card>
+          </Card>
 
-      <Card padding={6}>
-        <Heading level={4} style={{ marginBottom: 16 }}>Provider Integrations</Heading>
-        <Text type="supporting" color="secondary" style={{ marginBottom: 24 }}>
-          Connect your API keys from AI providers. We encrypt these securely using AES-256-GCM. 
-          CostWatcher will use these keys to forward requests made by your teams.
-        </Text>
-        
-        <VStack gap={3} style={{ marginBottom: 32 }}>
-          {providers.map(p => (
-            <HStack key={p.id} hAlign="between" vAlign="center" style={{ padding: 16, border: '1px solid var(--color-border)', borderRadius: 6 }}>
-              <HStack gap={3} vAlign="center">
-                <Icon icon={LinkIcon} color="secondary" />
-                <VStack gap={1}>
-                  <Text type="body" weight="semibold" style={{textTransform: 'capitalize'}}>{p.provider}</Text>
-                  <Text type="supporting" color="secondary">
-                    {p.team_id ? `Scoped to Team: ${p.team_id}` : 'Organization-wide Default'}
-                    {p.custom_base_url ? ` • ${p.custom_base_url}` : ''}
-                  </Text>
+          <Card padding={6}>
+            <VStack gap={5}>
+              <VStack gap={1}>
+                <Heading level={4}>Provider Integrations</Heading>
+                <Text type="supporting" color="secondary">
+                  Connect upstream AI provider API keys. Keys are encrypted at rest with AES-256-GCM and used to forward proxied team requests.
+                </Text>
+              </VStack>
+
+              <VStack gap={2}>
+                {providers.map((p) => (
+                  <div key={p.id} className="cw-list-item">
+                    <HStack hAlign="between" vAlign="center" gap={3} style={{ flexWrap: 'wrap' }}>
+                      <HStack gap={3} vAlign="center" style={{ minWidth: 0 }}>
+                        <Icon icon={LinkIcon} color="secondary" />
+                        <VStack gap={0} style={{ minWidth: 0 }}>
+                          <Text type="body" weight="semibold" style={{ textTransform: 'capitalize' }}>
+                            {p.provider}
+                          </Text>
+                          <Text type="supporting" color="secondary" maxLines={1}>
+                            {p.team_id ? `Scoped to Team: ${p.team_id}` : 'Organization-wide Default'}
+                            {p.custom_base_url ? ` • ${p.custom_base_url}` : ''}
+                          </Text>
+                        </VStack>
+                      </HStack>
+                      <InlineConfirm
+                        isConfirming={confirmDisconnectId === p.id}
+                        label="Disconnect"
+                        confirmLabel="Confirm Disconnect"
+                        onRequest={() => setConfirmDisconnectId(p.id)}
+                        onConfirm={() => removeProvider(p.id)}
+                        onCancel={() => setConfirmDisconnectId(null)}
+                      />
+                    </HStack>
+                  </div>
+                ))}
+                {providers.length === 0 && (
+                  <EmptyState
+                    title="No providers connected yet"
+                    description="Connect an OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Together, DeepSeek, or custom OpenAI-compatible API key below."
+                  />
+                )}
+              </VStack>
+
+              <form onSubmit={connectProvider}>
+                <VStack gap={3}>
+                  <div className="cw-form-row">
+                    <div style={{ flex: '0 1 220px', minWidth: 180 }}>
+                      <FieldLabel htmlFor="settings-provider-select">Provider</FieldLabel>
+                      <select
+                        id="settings-provider-select"
+                        className="cw-select"
+                        value={newProvider}
+                        onChange={(e) => setNewProvider(e.target.value)}
+                      >
+                        <option value="openai">OpenAI</option>
+                        <option value="anthropic">Anthropic</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="groq">Groq</option>
+                        <option value="openrouter">OpenRouter</option>
+                        <option value="together">Together AI</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="custom">Custom OpenAI-Compatible</option>
+                      </select>
+                    </div>
+                    <div style={{ flex: '1 1 240px' }}>
+                      <TextInput
+                        label="API Key"
+                        type="password"
+                        value={newApiKey}
+                        onChange={setNewApiKey}
+                        placeholder="sk-..."
+                        isRequired
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      label="Connect Provider"
+                      isLoading={isSubmitting}
+                    />
+                  </div>
+                  <TextInput
+                    label={
+                      newProvider === 'custom'
+                        ? 'Custom Base URL (Required)'
+                        : 'Custom Base URL (Optional — e.g. Azure OpenAI / vLLM)'
+                    }
+                    value={newCustomBaseUrl}
+                    onChange={setNewCustomBaseUrl}
+                    placeholder="https://my-gateway.example.com/v1"
+                    isRequired={newProvider === 'custom'}
+                  />
                 </VStack>
-              </HStack>
-              <Button variant="ghost" label="Disconnect" onClick={() => removeProvider(p.id)} icon={<Icon icon={TrashIcon} style={{color: 'red'}} />} />
-            </HStack>
-          ))}
-          {providers.length === 0 && <Text type="supporting" color="secondary">No providers connected yet.</Text>}
-        </VStack>
-
-        <form onSubmit={connectProvider}>
-          <VStack gap={3}>
-            <HStack gap={4} vAlign="end">
-              <div style={{ width: 220 }}>
-                <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
-                <select 
-                  className="cw-select"
-                  value={newProvider}
-                  onChange={(e: any) => setNewProvider(e.target.value)}
-                >
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="groq">Groq</option>
-                  <option value="openrouter">OpenRouter</option>
-                  <option value="together">Together AI</option>
-                  <option value="deepseek">DeepSeek</option>
-                  <option value="custom">Custom OpenAI-Compatible</option>
-                </select>
-              </div>
-              <div style={{ flex: 1 }}>
-                <TextInput 
-                  label="API Key" 
-                  type="password"
-                  value={newApiKey} 
-                  onChange={setNewApiKey} 
-                  placeholder="sk-..."
-                  isRequired 
-                />
-              </div>
-              <Button type="submit" variant="primary" label={isSubmitting ? "Connecting..." : "Connect Provider"} />
-            </HStack>
-            <TextInput
-              label={newProvider === 'custom' ? 'Custom Base URL (Required)' : 'Custom Base URL (Optional — e.g. Azure OpenAI / vLLM)'}
-              value={newCustomBaseUrl}
-              onChange={setNewCustomBaseUrl}
-              placeholder="https://my-gateway.example.com/v1"
-              isRequired={newProvider === 'custom'}
-            />
-          </VStack>
-        </form>
-        </Card>
+              </form>
+            </VStack>
+          </Card>
         </>
       )}
 
-      {activeTab === 'pricing' && (
-        <VStack gap={6}>
+      {isOrgAdmin && activeTab === 'pricing' && (
+        <VStack gap={5}>
           <Card padding={6}>
-            <Heading level={4} style={{ marginBottom: 8 }}>Add or Override Model Pricing</Heading>
-            <Text type="supporting" color="secondary" style={{ marginBottom: 20 }}>
-              Prices are entered in USD per 1 million tokens. Dated model snapshots (e.g. gpt-4o-2024-08-06) automatically inherit the closest matching prefix rule.
-            </Text>
-            <form onSubmit={createPricingRule}>
-              <VStack gap={4}>
-                <HStack gap={4} vAlign="end">
-                  <div style={{ width: 170 }}>
-                    <Text type="supporting" weight="semibold" style={{ marginBottom: 4 }}>Provider</Text>
+            <VStack gap={4}>
+              <VStack gap={1}>
+                <Heading level={4}>Add or Override Model Pricing</Heading>
+                <Text type="supporting" color="secondary">
+                  Prices are entered in USD per 1 million tokens. Dated model snapshots (e.g. gpt-4o-2024-08-06) inherit the closest matching prefix rule.
+                </Text>
+              </VStack>
+              <form onSubmit={createPricingRule}>
+                <div className="cw-form-row">
+                  <div style={{ flex: '0 1 170px', minWidth: 150 }}>
+                    <FieldLabel htmlFor="pricing-rule-provider">Provider</FieldLabel>
                     <select
+                      id="pricing-rule-provider"
                       className="cw-select"
                       value={ruleProvider}
-                      onChange={(e: any) => setRuleProvider(e.target.value)}
+                      onChange={(e) => setRuleProvider(e.target.value)}
                     >
                       <option value="openai">OpenAI</option>
                       <option value="anthropic">Anthropic</option>
@@ -450,138 +528,192 @@ export function Settings() {
                       <option value="custom">Custom</option>
                     </select>
                   </div>
-                  <div style={{ flex: 2 }}>
-                    <TextInput label="Model ID" value={ruleModel} onChange={setRuleModel} placeholder="e.g. gpt-4o" isRequired />
+                  <div style={{ flex: '2 1 180px' }}>
+                    <TextInput
+                      label="Model ID"
+                      value={ruleModel}
+                      onChange={setRuleModel}
+                      placeholder="e.g. gpt-4o"
+                      isRequired
+                    />
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <TextInput label="Input ($ / 1M)" value={ruleInputPerMillion} onChange={setRuleInputPerMillion} placeholder="2.50" isRequired />
+                  <div style={{ flex: '1 1 115px' }}>
+                    <TextInput
+                      label="Input ($ / 1M)"
+                      value={ruleInputPerMillion}
+                      onChange={setRuleInputPerMillion}
+                      placeholder="2.50"
+                      isRequired
+                    />
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <TextInput label="Cached ($ / 1M)" value={ruleCachedInputPerMillion} onChange={setRuleCachedInputPerMillion} placeholder="1.25" />
+                  <div style={{ flex: '1 1 115px' }}>
+                    <TextInput
+                      label="Cached ($ / 1M)"
+                      value={ruleCachedInputPerMillion}
+                      onChange={setRuleCachedInputPerMillion}
+                      placeholder="1.25"
+                    />
                   </div>
-                  <div style={{ flex: 1 }}>
-                    <TextInput label="Output ($ / 1M)" value={ruleOutputPerMillion} onChange={setRuleOutputPerMillion} placeholder="10.00" isRequired />
+                  <div style={{ flex: '1 1 115px' }}>
+                    <TextInput
+                      label="Output ($ / 1M)"
+                      value={ruleOutputPerMillion}
+                      onChange={setRuleOutputPerMillion}
+                      placeholder="10.00"
+                      isRequired
+                    />
                   </div>
-                  <Button type="submit" variant="primary" label="Save Rule" />
-                </HStack>
-                {pricingMessage && (
-                  <Text type="supporting" color="secondary">{pricingMessage}</Text>
-                )}
-              </VStack>
-            </form>
+                  <Button type="submit" variant="primary" label="Save Rule" isLoading={isSavingRule} />
+                </div>
+              </form>
+            </VStack>
           </Card>
 
           <Card padding={6}>
-            <HStack hAlign="between" vAlign="center" style={{ marginBottom: 16 }}>
-              <Heading level={4}>Active Pricing Catalog</Heading>
-              <select
-                className="cw-select"
-                style={{ width: 200 }}
-                value={pricingProviderFilter}
-                onChange={(e: any) => setPricingProviderFilter(e.target.value)}
-              >
-                <option value="all">All Providers</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="groq">Groq</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="together">Together AI</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="custom">Custom</option>
-              </select>
-            </HStack>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <Heading level={4}>Active Pricing Catalog</Heading>
+                <select
+                  className="cw-select"
+                  aria-label="Filter pricing catalog by provider"
+                  style={{ width: 200 }}
+                  value={pricingProviderFilter}
+                  onChange={(e) => setPricingProviderFilter(e.target.value)}
+                >
+                  <option value="all">All Providers</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="groq">Groq</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="together">Together AI</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </HStack>
 
-            <table className="cw-table">
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Model</th>
-                  <th>Input ($ / 1M)</th>
-                  <th>Cached ($ / 1M)</th>
-                  <th>Output ($ / 1M)</th>
-                  <th>Effective From</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pricingRules
-                  .filter(r => pricingProviderFilter === 'all' || r.provider_name === pricingProviderFilter)
-                  .map(r => (
-                    <tr key={r.id} style={{ borderBottom: '1px solid var(--color-border)' }}>
-                      <td style={{ padding: '10px 8px' }}><Text type="body">{r.provider_display_name || r.provider_name}</Text></td>
-                      <td style={{ padding: '10px 8px' }}><Text type="body" weight="semibold">{r.model}</Text></td>
-                      <td style={{ padding: '10px 8px' }}><Text type="body">${(Number(r.input_price_per_unit) * 1_000_000).toFixed(3)}</Text></td>
-                      <td style={{ padding: '10px 8px' }}>
-                        <Text type="supporting" color="secondary">
-                          {Number(r.cached_input_price_per_unit || 0) > 0
-                            ? `$${(Number(r.cached_input_price_per_unit) * 1_000_000).toFixed(3)}`
-                            : '—'}
-                        </Text>
-                      </td>
-                      <td style={{ padding: '10px 8px' }}><Text type="body">${(Number(r.output_price_per_unit) * 1_000_000).toFixed(3)}</Text></td>
-                      <td style={{ padding: '10px 8px' }}><Text type="supporting" color="secondary">{new Date(r.effective_from).toISOString().split('T')[0]}</Text></td>
-                      <td style={{ padding: '10px 8px' }}>
-                        <HStack gap={2}>
-                          <Button variant="ghost" label="Retire" onClick={() => retirePricingRule(r.id)} />
-                          <Button variant="ghost" label="Delete" onClick={() => deletePricingRule(r.id)} icon={<Icon icon={TrashIcon} style={{ color: 'red' }} />} />
-                        </HStack>
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-            {pricingRules.length === 0 && (
-              <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>
-                No active pricing rules found. Run database migrations or add a rule above.
-              </Text>
-            )}
+              {pricingLoading ? (
+                <SkeletonRows rows={5} height={40} />
+              ) : filteredPricingRules.length > 0 ? (
+                <div className="cw-table-wrap">
+                  <table className="cw-table">
+                    <thead>
+                      <tr>
+                        <th>Provider</th>
+                        <th>Model</th>
+                        <th>Input ($ / 1M)</th>
+                        <th>Cached ($ / 1M)</th>
+                        <th>Output ($ / 1M)</th>
+                        <th>Effective From</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredPricingRules.map((r) => (
+                        <tr key={r.id}>
+                          <td>{r.provider_display_name || r.provider_name}</td>
+                          <td style={{ fontWeight: 600 }}>{r.model}</td>
+                          <td className="cw-num">${(Number(r.input_price_per_unit) * 1_000_000).toFixed(3)}</td>
+                          <td className="cw-num" style={{ color: 'var(--cw-text-secondary)' }}>
+                            {Number(r.cached_input_price_per_unit || 0) > 0
+                              ? `$${(Number(r.cached_input_price_per_unit) * 1_000_000).toFixed(3)}`
+                              : '—'}
+                          </td>
+                          <td className="cw-num">${(Number(r.output_price_per_unit) * 1_000_000).toFixed(3)}</td>
+                          <td className="cw-num" style={{ color: 'var(--cw-text-secondary)', whiteSpace: 'nowrap' }}>
+                            {new Date(r.effective_from).toISOString().split('T')[0]}
+                          </td>
+                          <td>
+                            <HStack gap={1} vAlign="center">
+                              <Button variant="ghost" size="sm" label="Retire" onClick={() => retirePricingRule(r.id)} />
+                              <InlineConfirm
+                                isConfirming={confirmDeleteRuleId === r.id}
+                                label="Delete"
+                                confirmLabel="Confirm"
+                                onRequest={() => setConfirmDeleteRuleId(r.id)}
+                                onConfirm={() => deletePricingRule(r.id)}
+                                onCancel={() => setConfirmDeleteRuleId(null)}
+                              />
+                            </HStack>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <EmptyState
+                  title="No matching pricing rules"
+                  description={
+                    pricingProviderFilter === 'all'
+                      ? 'Add a model pricing rule above or run database migrations to seed default pricing.'
+                      : 'No pricing rules found for this provider.'
+                  }
+                  actionLabel={pricingProviderFilter !== 'all' ? 'Show all providers' : undefined}
+                  onAction={pricingProviderFilter !== 'all' ? () => setPricingProviderFilter('all') : undefined}
+                />
+              )}
+            </VStack>
           </Card>
         </VStack>
       )}
 
-      {activeTab === 'audit' && (
+      {isOrgAdmin && activeTab === 'audit' && (
         <Card padding={6}>
-          <Heading level={4} style={{ marginBottom: 16 }}>Security Audit Logs</Heading>
-          <Text type="supporting" color="secondary" style={{ marginBottom: 24 }}>
-            A chronological history of critical administrative and security actions within your organization.
-          </Text>
+          <VStack gap={4}>
+            <VStack gap={1}>
+              <Heading level={4}>Security Audit Logs</Heading>
+              <Text type="supporting" color="secondary">
+                A chronological history of critical administrative and security actions within your organization.
+              </Text>
+            </VStack>
 
-          <table className="cw-table">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Target</th>
-                <th>Metadata</th>
-              </tr>
-            </thead>
-            <tbody>
-              {auditLogs.map((log) => (
-                <tr key={log.id}>
-                  <td>
-                    <Text type="supporting">{new Date(log.created_at).toLocaleString()}</Text>
-                  </td>
-                  <td>
-                    <Text type="supporting">{log.actor_name} ({log.actor_email})</Text>
-                  </td>
-                  <td>
-                    <span className="cw-badge cw-badge--info">{log.action}</span>
-                  </td>
-                  <td>
-                    <Text type="supporting">{log.target_type}: {log.target_id}</Text>
-                  </td>
-                  <td>
-                    <pre className="cw-code-block" style={{ fontSize: 11, padding: '4px 8px', maxWidth: 240 }}>
-                      {JSON.stringify(log.metadata)}
-                    </pre>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {auditLogs.length === 0 && <Text type="supporting" color="secondary" style={{ marginTop: 16 }}>No audit logs found.</Text>}
+            {auditLoading ? (
+              <SkeletonRows rows={5} height={42} />
+            ) : auditLogs.length > 0 ? (
+              <div className="cw-table-wrap">
+                <table className="cw-table">
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Actor</th>
+                      <th>Action</th>
+                      <th>Target</th>
+                      <th>Metadata</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {auditLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td className="cw-num" style={{ whiteSpace: 'nowrap', color: 'var(--cw-text-secondary)', fontSize: 12.5 }}>
+                          {new Date(log.created_at).toLocaleString()}
+                        </td>
+                        <td>
+                          {log.actor_name} <span style={{ color: 'var(--cw-text-secondary)' }}>({log.actor_email})</span>
+                        </td>
+                        <td>
+                          <span className="cw-badge cw-badge--info">{log.action}</span>
+                        </td>
+                        <td style={{ color: 'var(--cw-text-secondary)', fontSize: 12.5 }}>
+                          {log.target_type}: {log.target_id}
+                        </td>
+                        <td>
+                          <pre className="cw-code-block" style={{ fontSize: 11, padding: '4px 8px', maxWidth: 260 }}>
+                            {JSON.stringify(log.metadata)}
+                          </pre>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState
+                title="No audit logs yet"
+                description="Administrative events like key creation, role changes, and provider updates are recorded here automatically."
+              />
+            )}
+          </VStack>
         </Card>
       )}
     </VStack>

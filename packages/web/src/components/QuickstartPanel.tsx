@@ -84,14 +84,17 @@ res = client.chat.completions.create(
   return (
     <div style={{ border: '1px solid var(--cw-border)', borderRadius: 8, padding: 16, marginTop: 12, backgroundColor: 'var(--cw-surface)' }}>
       <VStack gap={3}>
-        <HStack hAlign="between" vAlign="center">
-          <Text type="body" weight="semibold">Connect Your App (Quickstart)</Text>
-          <Button variant="secondary" label="Copy Snippet" onClick={copySnippet} />
+        <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <Text type="body" weight="semibold">
+            Connect Your App (Quickstart)
+          </Text>
+          <Button variant="secondary" size="sm" label="Copy Snippet" onClick={copySnippet} />
         </HStack>
         <HStack gap={1} style={{ flexWrap: 'wrap' }}>
           {TABS.map((t) => (
             <Button
               key={t.id}
+              size="sm"
               variant={tab === t.id ? 'secondary' : 'ghost'}
               label={t.label}
               onClick={() => setTab(t.id)}
