@@ -35,7 +35,8 @@ describe('EncryptionService', () => {
     process.env.ENCRYPTION_KEY = 'b'.repeat(64);
     const encrypted = EncryptionService.encrypt('sk-secret');
     const [iv, tag, data] = encrypted.split(':');
-    const tampered = `${iv}:${tag}:${data.slice(0, -2)}ff`;
+    const flippedLastByte = (parseInt(data.slice(-2), 16) ^ 0xff).toString(16).padStart(2, '0');
+    const tampered = `${iv}:${tag}:${data.slice(0, -2)}${flippedLastByte}`;
 
     expect(() => EncryptionService.decrypt(tampered)).toThrow();
   });
