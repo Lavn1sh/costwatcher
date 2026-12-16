@@ -1,7 +1,12 @@
 import { Router } from 'express';
+import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { AuditService } from '../services/audit.service';
+import { connection as redisConnection, ingestionQueue } from '../jobs/queue';
+import { getDeploymentMode, getSignupMode } from '../config/runtime';
+import { getOidcConfig } from '../services/oidc.service';
+import { RealtimeService } from '../services/realtime.service';
 
 export const orgRouter = Router();
 
@@ -141,5 +146,102 @@ orgRouter.get('/audit-logs', requireRole(['org_admin', 'org_owner']), async (req
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// Get System Status & Diagnostics (org_owner / org_admin)
+orgRouter.get('/system-status', requireRole(['org_admin', 'org_owner']), async (_req, res) => {
+  try {
+    const pgStart = Date.now();
+    let pgOk = true;
+    try {
+      await db.query('SELECT 1');
+    } catch {
+      pgOk = false;
+    }
+    const pgLatencyMs = Date.now() - pgStart;
+
+    const redisStart = Date.now();
+    let redisOk = true;
+    try {
+      const pong = await redisConnection.ping();
+      if (pong !== 'PONG') redisOk = false;
+    } catch {
+      redisOk = false;
+    }
+    const redisLatencyMs = Date.now() - redisStart;
+
+    let queue = { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 };
+    try {
+      const counts = await ingestionQueue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed');
+      queue = {
+        waiting: counts.waiting || 0,
+        active: counts.active || 0,
+        completed: counts.completed || 0,
+        failed: counts.failed || 0,
+        delayed: counts.delayed || 0,
+      };
+    } catch {
+      // Redis unavailable
+    }
+
+    const oidc = getOidcConfig();
+    const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+    const retentionDays = Math.max(0, Number(process.env.USAGE_RETENTION_DAYS || 0) || 0);
+
+    res.json({
+      data: {
+        version: process.env.npm_package_version || '1.0.0',
+        deploymentMode: getDeploymentMode(),
+        signupMode: getSignupMode(),
+        uptimeSeconds: Math.floor(process.uptime()),
+        postgres: { ok: pgOk, latencyMs: pgLatencyMs },
+        redis: { ok: redisOk, latencyMs: redisLatencyMs },
+        queue,
+        sseClients: RealtimeService.getActiveSubscriberCount(),
+        smtp: {
+          configured: smtpConfigured,
+          host: smtpConfigured ? process.env.SMTP_HOST : null,
+        },
+        oidc: {
+          configured: Boolean(oidc),
+          displayName: oidc?.displayName || null,
+        },
+        usageRetentionDays: retentionDays,
+      },
+    });
+  } catch (err) {
+    console.error('Error fetching system status:', err);
+    res.status(500).json({ error: 'Failed to load system status' });
+  }
+});
+
+// Test SMTP Connectivity (org_owner / org_admin)
+orgRouter.post('/system-status/test-smtp', requireRole(['org_admin', 'org_owner']), async (req, res) => {
+  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    return res.status(400).json({ error: 'SMTP is not configured (set SMTP_HOST, SMTP_USER, and SMTP_PASS).' });
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT) || 587,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    });
+
+    await transporter.verify();
+    await transporter.sendMail({
+      from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+      to: req.user!.email,
+      subject: '[CostWatcher] SMTP Configuration Test',
+      text: 'Your CostWatcher SMTP server configuration is working properly.',
+    });
+
+    res.json({ data: { message: `Test email sent to ${req.user!.email}` } });
+  } catch (err: any) {
+    res.status(502).json({ error: `SMTP test failed: ${err?.message || 'Unable to connect'}` });
   }
 });

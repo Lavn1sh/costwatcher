@@ -11,7 +11,16 @@ Before deploying, you must provide the following environment variables. In Docke
 | `NODE_ENV` | Must be `production` | `production` |
 | `DEPLOYMENT_MODE` | `self_hosted` (default) or `cloud` (strict multi-tenant SaaS defaults) | `self_hosted` |
 | `SIGNUP_MODE` | `first_org_only` (default in self-hosted), `open` (default in cloud), or `closed` | `first_org_only` |
+| `AUTO_MIGRATE` | Run Postgres migrations automatically on container boot (uses advisory lock) | `true` |
 | `TRUST_PROXY` | Reverse proxy hops (`1`, `true`, `false`); defaults to `1` in production | `1` |
+| `USAGE_RETENTION_DAYS` | Days to retain raw `usage_events` (`0` = keep forever; rollups are preserved) | `0` |
+| `METRICS_TOKEN` | Optional bearer token for Prometheus `GET /metrics` scraping | `openssl rand -hex 24` |
+| `OIDC_ISSUER_URL` | Optional OIDC issuer URL (Okta, Google, Keycloak, Authentik, Entra ID) | `https://accounts.google.com` |
+| `OIDC_CLIENT_ID` | OIDC client ID | `your-client-id` |
+| `OIDC_CLIENT_SECRET` | OIDC client secret | `your-client-secret` |
+| `OIDC_CALLBACK_URL` | OIDC callback URL (defaults to `${FRONTEND_URL}/api/v1/auth/oidc/callback`) | `https://costwatcher.example.com/api/v1/auth/oidc/callback` |
+| `OIDC_DISPLAY_NAME` | Button label shown on login screen (`Sign in with <name>`) | `Okta` |
+| `OIDC_AUTO_PROVISION` | Auto-create `team_member` on first SSO login in single-org self-hosted mode | `false` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://user:pass@host:5432/db` |
 | `DATABASE_POOL_SIZE` | Max number of DB connections | `10` |
 | `DATABASE_SSL` | Enable TLS for managed Postgres (auto-detected if `sslmode=require` is in URL) | `false` |
@@ -35,21 +44,56 @@ Before deploying, you must provide the following environment variables. In Docke
 | `ANOMALY_MIN_SAMPLES` | Minimum daily data points needed before detecting anomalies | `7` |
 ---
 
-## Deployment Option 1: Docker Compose (Self-Hosted)
+## Deployment Option 1: One-Command Self-Hosted Docker Compose (Recommended)
 
-If you are running on your own VPS (DigitalOcean, Hetzner, AWS EC2), you can use the provided `docker-compose.prod.yml` to spin up the entire stack (Postgres, Redis, and CostWatcher) in one command.
+Using prebuilt GHCR images with automatic database migrations and optional Caddy HTTPS:
 
-1. Clone the repository to your server.
-2. Create a `.env` file in the root directory and populate it using the variables above.
-3. Build and start the containers in detached mode:
+1. Copy `.env.example` to `.env` and set strong random values for `JWT_SECRET` and `ENCRYPTION_KEY` (`openssl rand -hex 32`).
+2. Start CostWatcher (auto-runs Postgres migrations safely on boot):
    ```bash
-   docker compose -f docker-compose.prod.yml up --build -d
+   docker compose -f docker-compose.selfhost.yml up -d
    ```
-4. Run the compiled production database migrations inside the running CostWatcher container:
+   To include automatic Let's Encrypt TLS via Caddy, set `COSTWATCHER_DOMAIN=costwatcher.yourdomain.com` and `FRONTEND_URL=https://costwatcher.yourdomain.com` in `.env`, then run:
    ```bash
-   docker compose -f docker-compose.prod.yml exec app npm run db:migrate:prod --workspace=@costwatcher/server
+   docker compose -f docker-compose.selfhost.yml --profile tls up -d
    ```
-5. Verify readiness at `http://localhost:3000/ready` (checks both Postgres and Redis), then put the instance behind Nginx or Caddy with TLS.
+3. Verify readiness at `http://localhost:3000/ready` (checks both Postgres and Redis) and complete the initial admin setup in your browser.
+
+> Building from source instead? Use `docker compose -f docker-compose.prod.yml up --build -d`.
+
+---
+
+## Operations Runbook (Backups, Secret Rotation & Prometheus)
+
+### PostgreSQL Backup & Restore
+```bash
+# Backup
+docker compose -f docker-compose.selfhost.yml exec -T postgres \
+  pg_dump -U costwatcher -Fc costwatcher > costwatcher-$(date +%F).dump
+
+# Restore
+docker compose -f docker-compose.selfhost.yml exec -T postgres \
+  pg_restore -U costwatcher -d costwatcher --clean --if-exists < costwatcher-2026-12-16.dump
+```
+
+### Rotating `ENCRYPTION_KEY`
+Re-encrypt all stored upstream provider keys atomically inside a transaction:
+```bash
+# Dry run first
+docker compose -f docker-compose.selfhost.yml exec \
+  -e OLD_ENCRYPTION_KEY="<old-hex-key>" \
+  -e NEW_ENCRYPTION_KEY="<new-hex-key>" \
+  app npm run key:rotate:prod --workspace=@costwatcher/server -- --dry-run
+
+# Apply rotation, then update ENCRYPTION_KEY in .env and restart `app`
+docker compose -f docker-compose.selfhost.yml exec \
+  -e OLD_ENCRYPTION_KEY="<old-hex-key>" \
+  -e NEW_ENCRYPTION_KEY="<new-hex-key>" \
+  app npm run key:rotate:prod --workspace=@costwatcher/server
+```
+
+### Prometheus Metrics
+Scrape `GET /metrics` (pass `Authorization: Bearer $METRICS_TOKEN` when `METRICS_TOKEN` is configured) for proxy request rates, latency histograms, prompt-cache hit/miss counts, active SSE subscribers, and BullMQ ingestion queue depths.
 
 ---
 

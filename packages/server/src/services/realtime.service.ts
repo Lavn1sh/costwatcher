@@ -65,6 +65,10 @@ export class RealtimeService {
     };
   }
 
+  static getActiveSubscriberCount(): number {
+    return emitter.listenerCount('usage');
+  }
+
   static async close(): Promise<void> {
     emitter.removeAllListeners();
     if (subscriber) {

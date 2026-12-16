@@ -20,7 +20,10 @@ const openApiSpec = {
   paths: {
     '/health': { get: { tags: ['System'], summary: 'Liveness probe', responses: { '200': { description: 'OK' } } } },
     '/ready': { get: { tags: ['System'], summary: 'Readiness probe (Postgres + Redis)', responses: { '200': { description: 'Ready' }, '503': { description: 'Degraded' } } } },
-    '/api/v1/auth/config': { get: { tags: ['Auth'], summary: 'Public auth/deployment configuration (deploymentMode, signupAllowed, needsInitialSetup)', responses: { '200': { description: 'Config' } } } },
+    '/metrics': { get: { tags: ['System'], summary: 'Prometheus metrics exposition (optional METRICS_TOKEN bearer auth)', responses: { '200': { description: 'text/plain Prometheus format' }, '401': { description: 'Unauthorized' } } } },
+    '/api/v1/auth/config': { get: { tags: ['Auth'], summary: 'Public auth/deployment configuration (deploymentMode, signupAllowed, needsInitialSetup, ssoProviders)', responses: { '200': { description: 'Config' } } } },
+    '/api/v1/auth/oidc/login': { get: { tags: ['Auth'], summary: 'Initiate OIDC / SSO PKCE authorization redirect', responses: { '302': { description: 'Redirect to IdP' }, '404': { description: 'OIDC not configured' } } } },
+    '/api/v1/org/system-status': { get: { tags: ['System'], security: [{ bearerAuth: [] }], summary: 'Admin diagnostics: Postgres/Redis latency, BullMQ queue stats, SMTP/OIDC status', responses: { '200': { description: 'System status' } } } },
     '/api/v1/auth/register': { post: { tags: ['Auth'], summary: 'Register new organization and org_owner account (governed by SIGNUP_MODE)', responses: { '201': { description: 'Session created' }, '403': { description: 'Public registration disabled' } } } },
     '/api/v1/auth/login': { post: { tags: ['Auth'], summary: 'Authenticate and receive access token + httpOnly refresh cookie', responses: { '200': { description: 'Authenticated' } } } },
     '/api/v1/auth/refresh': { post: { tags: ['Auth'], summary: 'Rotate refresh cookie and issue new short-lived access token', responses: { '200': { description: 'Rotated' } } } },

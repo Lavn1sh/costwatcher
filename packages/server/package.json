@@ -14,7 +14,9 @@
     "db:migrate:prod": "node-pg-migrate -m dist/db/migrations up",
     "db:migrate:create": "node-pg-migrate -m src/db/migrations create",
     "db:seed": "tsx src/db/seeds/index.ts",
-    "db:seed:demo": "tsx src/db/seeds/demo.ts"
+    "db:seed:demo": "tsx src/db/seeds/demo.ts",
+    "key:rotate": "tsx src/cli/rotateEncryptionKey.ts",
+    "key:rotate:prod": "node dist/cli/rotateEncryptionKey.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

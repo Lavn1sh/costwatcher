@@ -1,0 +1,101 @@
+# Production-ready self-hosted deployment using prebuilt GHCR images.
+# Usage:
+#   docker compose -f docker-compose.selfhost.yml up -d
+# With automatic Let's Encrypt HTTPS via Caddy (configure COSTWATCHER_DOMAIN in .env):
+#   docker compose -f docker-compose.selfhost.yml --profile tls up -d
+
+services:
+  app:
+    image: ghcr.io/${COSTWATCHER_IMAGE:-lavn1sh/costwatcher}:${COSTWATCHER_TAG:-latest}
+    ports:
+      - "${COSTWATCHER_BIND_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-self_hosted}
+      SIGNUP_MODE: ${SIGNUP_MODE:-first_org_only}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      DATABASE_URL: ${DATABASE_URL:-postgres://costwatcher:${POSTGRES_PASSWORD:-costwatcher}@postgres:5432/costwatcher}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in .env}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      ALLOW_PRIVATE_PROVIDER_URLS: ${ALLOW_PRIVATE_PROVIDER_URLS:-false}
+      USAGE_RETENTION_DAYS: ${USAGE_RETENTION_DAYS:-0}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      ALERT_FROM_EMAIL: ${ALERT_FROM_EMAIL:-alerts@costwatcher.local}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_CALLBACK_URL: ${OIDC_CALLBACK_URL:-}
+      OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-SSO}
+      OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-false}
+      PORT: 3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: costwatcher
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-costwatcher}
+      POSTGRES_DB: costwatcher
+    volumes:
+      - pgdata-selfhost:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U costwatcher"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata-selfhost:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      COSTWATCHER_DOMAIN: ${COSTWATCHER_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata-selfhost:
+  redisdata-selfhost:
+  caddy-data:
+  caddy-config:

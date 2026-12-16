@@ -25,11 +25,14 @@ export function Settings() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'security'>(
+  const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'system' | 'security'>(
     isOrgAdmin ? 'general' : 'security'
   );
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [systemStatus, setSystemStatus] = useState<any>(null);
+  const [systemLoading, setSystemLoading] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -75,6 +78,39 @@ export function Settings() {
     }
   }, [token, toast]);
 
+  const fetchSystemStatus = useCallback(async () => {
+    setSystemLoading(true);
+    try {
+      const res = await fetch('/api/v1/org/system-status', { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.data) setSystemStatus(data.data);
+    } catch {
+      toast.error('Failed to load system status');
+    } finally {
+      setSystemLoading(false);
+    }
+  }, [token, toast]);
+
+  const handleTestSmtp = async () => {
+    setTestingSmtp(true);
+    try {
+      const res = await fetch('/api/v1/org/system-status/test-smtp', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'SMTP test failed');
+        return;
+      }
+      toast.success(data.data?.message || 'Test email sent');
+    } catch {
+      toast.error('SMTP test failed');
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
+
   const fetchData = useCallback(async () => {
     setLoadError('');
     try {
@@ -106,7 +142,8 @@ export function Settings() {
   useEffect(() => {
     if (activeTab === 'audit' && isOrgAdmin) fetchAuditLogs();
     if (activeTab === 'pricing' && isOrgAdmin) fetchPricingRules();
-  }, [activeTab, isOrgAdmin, fetchAuditLogs, fetchPricingRules]);
+    if (activeTab === 'system' && isOrgAdmin) fetchSystemStatus();
+  }, [activeTab, isOrgAdmin, fetchAuditLogs, fetchPricingRules, fetchSystemStatus]);
 
   const createPricingRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,6 +344,12 @@ export function Settings() {
               variant={activeTab === 'audit' ? 'primary' : 'ghost'}
               label="Audit Logs"
               onClick={() => setActiveTab('audit')}
+            />
+            <Button
+              size="sm"
+              variant={activeTab === 'system' ? 'primary' : 'ghost'}
+              label="System"
+              onClick={() => setActiveTab('system')}
             />
           </>
         )}
@@ -679,6 +722,125 @@ export function Settings() {
                   onAction={pricingProviderFilter !== 'all' ? () => setPricingProviderFilter('all') : undefined}
                 />
               )}
+            </VStack>
+          </Card>
+        </VStack>
+      )}
+
+      {isOrgAdmin && activeTab === 'system' && (
+        <VStack gap={5}>
+          <Card padding={6}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <VStack gap={1}>
+                  <Heading level={4}>Instance Diagnostics</Heading>
+                  <Text type="supporting" color="secondary">
+                    Live connectivity, BullMQ ingestion queue depth, and runtime configuration for this CostWatcher instance.
+                  </Text>
+                </VStack>
+                <Button variant="secondary" size="sm" label="Refresh" isLoading={systemLoading} onClick={fetchSystemStatus} />
+              </HStack>
+
+              {systemLoading && !systemStatus ? (
+                <SkeletonRows rows={3} height={48} />
+              ) : systemStatus ? (
+                <>
+                  <div className="cw-kpi-grid">
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">PostgreSQL</Text>
+                        <HStack gap={2} vAlign="center">
+                          <span className={`cw-badge ${systemStatus.postgres.ok ? 'cw-badge--success' : 'cw-badge--danger'}`}>
+                            {systemStatus.postgres.ok ? 'Healthy' : 'Error'}
+                          </span>
+                          <Text type="supporting" color="secondary" hasTabularNumbers>
+                            {systemStatus.postgres.latencyMs} ms
+                          </Text>
+                        </HStack>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Redis</Text>
+                        <HStack gap={2} vAlign="center">
+                          <span className={`cw-badge ${systemStatus.redis.ok ? 'cw-badge--success' : 'cw-badge--danger'}`}>
+                            {systemStatus.redis.ok ? 'Healthy' : 'Error'}
+                          </span>
+                          <Text type="supporting" color="secondary" hasTabularNumbers>
+                            {systemStatus.redis.latencyMs} ms
+                          </Text>
+                        </HStack>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Deployment Mode</Text>
+                        <HStack gap={2} vAlign="center">
+                          <span className="cw-badge cw-badge--info">{systemStatus.deploymentMode}</span>
+                          <Text type="supporting" color="secondary">v{systemStatus.version}</Text>
+                        </HStack>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Signup Policy</Text>
+                        <span className="cw-badge cw-badge--neutral">{systemStatus.signupMode}</span>
+                      </VStack>
+                    </div>
+                  </div>
+
+                  <div className="cw-kpi-grid">
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Ingestion Queue</Text>
+                        <Text type="body" weight="semibold" hasTabularNumbers>
+                          {systemStatus.queue.waiting} waiting • {systemStatus.queue.active} active • {systemStatus.queue.failed} failed
+                        </Text>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Usage Retention</Text>
+                        <Text type="body" weight="semibold" hasTabularNumbers>
+                          {systemStatus.usageRetentionDays > 0 ? `${systemStatus.usageRetentionDays} days (rollups kept)` : 'Keep forever'}
+                        </Text>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">OIDC / SSO</Text>
+                        <span className={`cw-badge ${systemStatus.oidc.configured ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                          {systemStatus.oidc.configured ? `Enabled (${systemStatus.oidc.displayName})` : 'Not configured'}
+                        </span>
+                      </VStack>
+                    </div>
+                  </div>
+
+                  <div className="cw-list-item">
+                    <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+                      <VStack gap={1}>
+                        <HStack gap={2} vAlign="center">
+                          <Text type="body" weight="semibold">SMTP Email Delivery</Text>
+                          <span className={`cw-badge ${systemStatus.smtp.configured ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                            {systemStatus.smtp.configured ? systemStatus.smtp.host : 'Not configured'}
+                          </span>
+                        </HStack>
+                        <Text type="supporting" color="secondary">
+                          Send a verification email to your account ({user?.email}) to confirm SMTP connectivity.
+                        </Text>
+                      </VStack>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        label="Send Test Email"
+                        isLoading={testingSmtp}
+                        isDisabled={!systemStatus.smtp.configured}
+                        onClick={handleTestSmtp}
+                      />
+                    </HStack>
+                  </div>
+                </>
+              ) : null}
             </VStack>
           </Card>
         </VStack>

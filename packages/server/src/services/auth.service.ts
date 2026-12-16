@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
 import { DeploymentMode, SignupMode, getDeploymentMode, getSignupMode } from '../config/runtime';
+import { OidcProviderInfo, getOidcPublicProviders } from './oidc.service';
 
 export class SignupDisabledError extends Error {
   statusCode = 403;
@@ -18,6 +19,7 @@ export interface PublicAuthConfig {
   signupMode: SignupMode;
   signupAllowed: boolean;
   needsInitialSetup: boolean;
+  ssoProviders: OidcProviderInfo[];
 }
 
 const DEV_FALLBACK_JWT_SECRET = 'super_secret_costwatcher_key_do_not_use_in_prod';
@@ -72,6 +74,7 @@ export class AuthService {
       signupMode,
       signupAllowed,
       needsInitialSetup,
+      ssoProviders: getOidcPublicProviders(),
     };
   }
 

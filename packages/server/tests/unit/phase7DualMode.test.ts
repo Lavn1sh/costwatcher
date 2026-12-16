@@ -113,6 +113,7 @@ describe('Phase 7 — Runtime Config & Security Baseline', () => {
       signupMode: 'first_org_only',
       signupAllowed: true,
       needsInitialSetup: true,
+      ssoProviders: [],
     });
 
     vi.spyOn(db, 'query').mockResolvedValueOnce({ rows: [{ cnt: 1 }] } as any);
@@ -122,6 +123,7 @@ describe('Phase 7 — Runtime Config & Security Baseline', () => {
       signupMode: 'first_org_only',
       signupAllowed: false,
       needsInitialSetup: false,
+      ssoProviders: [],
     });
   });
 

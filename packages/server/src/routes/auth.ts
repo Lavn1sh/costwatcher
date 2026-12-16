@@ -2,12 +2,15 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { AuthService, SignupDisabledError } from '../services/auth.service';
 import { AuditService } from '../services/audit.service';
+import { OidcService, isOidcConfigured } from '../services/oidc.service';
 import { requireAuth } from '../middleware/auth';
 
 const router = Router();
 
 export const REFRESH_COOKIE_NAME = 'cw_refresh';
+const OIDC_TX_COOKIE_NAME = 'cw_oidc_tx';
 const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const OIDC_TX_MAX_AGE_MS = 10 * 60 * 1000;
 
 const loginSchema = z.object({
   email: z.string().trim().email('Valid email is required'),
@@ -76,6 +79,70 @@ router.get('/config', async (_req, res) => {
   } catch (err) {
     console.error('Auth config error:', err);
     res.status(500).json({ error: 'Failed to load auth configuration' });
+  }
+});
+
+// Optional OIDC / SSO Login Redirect
+router.get('/oidc/login', async (_req, res) => {
+  if (!isOidcConfigured()) {
+    return res.status(404).json({ error: 'OIDC SSO is not configured' });
+  }
+  try {
+    const { url, state, codeVerifier } = await OidcService.buildAuthorizationUrl();
+    const txPayload = Buffer.from(JSON.stringify({ state, codeVerifier })).toString('base64url');
+    res.cookie(OIDC_TX_COOKIE_NAME, txPayload, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/auth/oidc',
+      maxAge: OIDC_TX_MAX_AGE_MS,
+    });
+    res.redirect(302, url);
+  } catch (err: any) {
+    console.error('OIDC login error:', err);
+    res.redirect(`/?auth_error=${encodeURIComponent(err?.message || 'SSO login failed')}`);
+  }
+});
+
+// Optional OIDC / SSO Callback
+router.get('/oidc/callback', async (req, res) => {
+  const clearTx = () =>
+    res.clearCookie(OIDC_TX_COOKIE_NAME, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/auth/oidc',
+    });
+
+  try {
+    const { code, state, error: idpError, error_description } = req.query as Record<string, string>;
+    if (idpError) {
+      clearTx();
+      return res.redirect(`/?auth_error=${encodeURIComponent(error_description || idpError)}`);
+    }
+
+    const rawTx = parseCookie(req, OIDC_TX_COOKIE_NAME);
+    clearTx();
+    if (!rawTx || !code || !state) {
+      return res.redirect(`/?auth_error=${encodeURIComponent('Invalid or expired SSO login session')}`);
+    }
+
+    const tx = JSON.parse(Buffer.from(rawTx, 'base64url').toString('utf8')) as {
+      state?: string;
+      codeVerifier?: string;
+    };
+    if (!tx.state || !tx.codeVerifier || tx.state !== state) {
+      return res.redirect(`/?auth_error=${encodeURIComponent('SSO state verification failed')}`);
+    }
+
+    const identity = await OidcService.exchangeCodeForIdentity(code, tx.codeVerifier);
+    const session = await OidcService.findOrProvisionUser(identity.email, identity.name);
+    setRefreshCookie(res, session.refreshToken);
+    res.redirect(302, '/');
+  } catch (err: any) {
+    clearTx();
+    console.error('OIDC callback error:', err);
+    res.redirect(`/?auth_error=${encodeURIComponent(err?.message || 'SSO authentication failed')}`);
   }
 });
 

@@ -6,9 +6,10 @@ import { startAnomalyDetector } from './jobs/anomaly-detector';
 import { startBudgetMonitor } from './jobs/budget-monitor';
 import { startPolicyEngine } from './jobs/policy-engine';
 import { startEfficiencyRecommender } from './jobs/efficiency-recommender';
-import { startRollupReconciler, startWeeklyDigest } from './jobs/maintenance-jobs';
+import { startRollupReconciler, startWeeklyDigest, startRetentionPruner } from './jobs/maintenance-jobs';
 import { initIngestionWorker, closeIngestionQueue, connection as redisConnection } from './jobs/queue';
 import { RealtimeService } from './services/realtime.service';
+import { MetricsService } from './services/metrics.service';
 import { db } from './db/client';
 import pinoHttp from 'pino-http';
 import { logger } from './utils/logger';
@@ -142,6 +143,25 @@ app.get('/ready', async (_req, res) => {
   });
 });
 
+// Prometheus metrics endpoint (protected by METRICS_TOKEN when configured)
+app.get('/metrics', async (req, res) => {
+  const expectedToken = process.env.METRICS_TOKEN?.trim();
+  if (expectedToken) {
+    const authHeader = req.header('authorization') || '';
+    if (authHeader !== `Bearer ${expectedToken}`) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+  }
+  try {
+    const payload = await MetricsService.renderPrometheusMetrics();
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    res.send(payload);
+  } catch (err) {
+    logger.error({ err }, 'Failed to render metrics');
+    res.status(500).send('# metrics unavailable\n');
+  }
+});
+
 // OpenAPI 3.0 documentation
 app.use('/api/docs', docsRouter);
 
@@ -173,6 +193,7 @@ const stopJobs = [
   startEfficiencyRecommender(),
   startRollupReconciler(),
   startWeeklyDigest(),
+  startRetentionPruner(),
 ];
 initIngestionWorker();
 

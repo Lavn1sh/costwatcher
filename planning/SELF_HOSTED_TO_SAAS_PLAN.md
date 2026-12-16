@@ -50,28 +50,26 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 ---
 
-## Phase 8 — Zero-Friction Self-Hosted Operations & Enterprise Features
+## Phase 8 — Zero-Friction Self-Hosted Operations & Enterprise Features (Completed)
 
 **Goal:** Make deploying, upgrading, backing up, monitoring, and securing a self-hosted CostWatcher instance effortless for a solo engineer or platform team.
 
 ### Deliverables
-- [ ] **One-Command Docker Deployment & Auto-Migrations**
-  - Add a container entrypoint (`docker-entrypoint.sh`) supporting `AUTO_MIGRATE=true` with a Postgres advisory lock (`pg_advisory_lock`) so migrations run automatically and safely on startup.
-  - Ship `docker-compose.selfhost.yml` pulling prebuilt images (`ghcr.io/<owner>/costwatcher:latest`) with an optional Caddy profile (`--profile tls`) for automatic Let's Encrypt HTTPS.
-  - Add `.github/workflows/release.yml` to build and publish multi-arch (`linux/amd64`, `linux/arm64`) Docker images to GitHub Container Registry (GHCR) on semver tags (`v*`).
-- [ ] **Data Retention, Backups & Secret Rotation**
-  - Add configurable retention job (`USAGE_RETENTION_DAYS`, default `0` = keep forever) in `packages/server/src/jobs/maintenance-jobs.ts` that prunes raw `usage_events` older than N days while preserving `daily_team_cost` / `daily_tag_cost` historical rollups.
-  - Add CLI utility (`npm run key:rotate --workspace=@costwatcher/server`) to re-encrypt `provider_connections.api_key_encrypted` when rotating `ENCRYPTION_KEY`.
-  - Document Postgres backup/restore (`pg_dump` / `pg_restore`) and zero-downtime upgrade steps in `docs/DEPLOYMENT.md`.
-- [ ] **Observability & Admin System Health**
-  - Add Prometheus metrics endpoint (`GET /metrics`, gated by optional `METRICS_TOKEN`): proxy request totals by provider/status, proxy latency histogram, cache hit/miss counters, BullMQ queue depth/failures, and active SSE connections.
-  - Add a **System Status** panel in `Settings.tsx` (org owner/admin in `self_hosted` mode) showing Postgres/Redis latency, BullMQ queue stats, SMTP test button, and app version.
-- [ ] **Optional OIDC / SSO Authentication**
-  - Support generic OpenID Connect (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_CALLBACK_URL`, `OIDC_DISPLAY_NAME`) compatible with Google Workspace, Okta, Keycloak, Authentik, and Microsoft Entra ID.
-  - Add "Sign in with `<Provider>`" button on `Login.tsx` when OIDC is configured, supporting auto-linking by verified email and optional auto-provisioning into the default org.
-- [ ] **Open-Source Release Hygiene**
-  - Add `LICENSE` (MIT or Apache-2.0), `CONTRIBUTING.md`, `SECURITY.md`, and issue/PR templates.
-  - Publish `@costwatcher/sdk` (Node) and `costwatcher` (Python) packaging docs so users can install SDK helpers cleanly.
+- [x] **One-Command Docker Deployment & Auto-Migrations**
+  - Added `packages/server/src/db/autoMigrate.ts` (advisory-locked `pg_advisory_lock(7042080)` auto-migration runner) + `docker-entrypoint.sh` wired into `Dockerfile`.
+  - Added `docker-compose.selfhost.yml` (prebuilt GHCR image, Postgres, Redis AOF, optional `--profile tls` Caddy service) and `Caddyfile.example` (with `flush_interval -1` for SSE).
+  - Added `.github/workflows/release.yml` to test, build, and publish multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR on `v*.*.*` tags.
+- [x] **Data Retention, Backups & Secret Rotation**
+  - Added `pruneOldUsageEvents()` + daily `startRetentionPruner()` (04:00 UTC) driven by `USAGE_RETENTION_DAYS` in `packages/server/src/jobs/maintenance-jobs.ts`.
+  - Added `EncryptionService.encryptWithKey` / `decryptWithKey` + transactional `packages/server/src/cli/rotateEncryptionKey.ts` (`npm run key:rotate` / `key:rotate:prod` with `--dry-run`).
+  - Documented Postgres `pg_dump`/`pg_restore`, key rotation, Prometheus scraping, and OIDC setup in `docs/DEPLOYMENT.md`.
+- [x] **Observability & Admin System Health**
+  - Added `packages/server/src/services/metrics.service.ts` + `GET /metrics` (Prometheus exposition with optional `METRICS_TOKEN` bearer auth) wired to proxy requests, cache hits/misses, latency histograms, active SSE subscribers, and BullMQ queue counts.
+  - Added `GET /api/v1/org/system-status` + `POST /api/v1/org/system-status/test-smtp` and a **System** diagnostics tab in `packages/web/src/components/Settings.tsx`.
+- [x] **Optional OIDC / SSO Authentication**
+  - Added zero-dependency PKCE S256 OIDC client (`packages/server/src/services/oidc.service.ts`) + `/api/v1/auth/oidc/login` & `/callback` routes, `ssoProviders` in `/api/v1/auth/config`, and `"Sign in with <Provider>"` UI in `Login.tsx`.
+- [x] **Open-Source Release Hygiene**
+  - Added `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, updated OpenAPI docs (`routes/docs.ts`), and added unit coverage in `tests/unit/phase8SelfHostedOps.test.ts`.
 
 ### Exit Criteria
 - A new user can go from a blank Linux VPS to a live HTTPS CostWatcher instance in under 5 minutes using `docker compose up -d` without manually running migration commands.

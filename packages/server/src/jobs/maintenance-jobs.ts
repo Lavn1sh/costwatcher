@@ -137,3 +137,37 @@ export const startWeeklyDigest = () => {
   });
   return () => task.stop();
 };
+
+/**
+ * Prunes raw usage_events older than USAGE_RETENTION_DAYS while preserving
+ * daily_team_cost and daily_tag_cost rollups. Set USAGE_RETENTION_DAYS=0 (default) to keep forever.
+ */
+export async function pruneOldUsageEvents(retentionDays?: number): Promise<number> {
+  const days = retentionDays ?? Number(process.env.USAGE_RETENTION_DAYS || 0);
+  if (!Number.isFinite(days) || days <= 0) {
+    return 0;
+  }
+
+  const wholeDays = Math.floor(days);
+  const res = await db.query(
+    `DELETE FROM usage_events
+     WHERE created_at < now() - ($1::int * interval '1 day')`,
+    [wholeDays]
+  );
+  return res.rowCount ?? 0;
+}
+
+export const startRetentionPruner = () => {
+  // Run daily at 04:00 UTC (after 03:00 rollup reconciliation)
+  const task = cron.schedule('0 4 * * *', async () => {
+    try {
+      const deleted = await pruneOldUsageEvents();
+      if (deleted > 0) {
+        console.log(`[Job:RetentionPruner] Pruned ${deleted} raw usage event(s).`);
+      }
+    } catch (err) {
+      console.error('[Job:RetentionPruner] Error pruning usage events:', err);
+    }
+  });
+  return () => task.stop();
+};

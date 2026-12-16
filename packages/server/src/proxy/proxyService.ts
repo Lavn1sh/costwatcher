@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { ingestionQueue } from '../jobs/queue';
 import { EncryptionService } from '../services/encryption.service';
 import { CacheService } from '../services/cache.service';
+import { MetricsService } from '../services/metrics.service';
 
 const OPENAI_STYLE_PROVIDERS = new Set(['openai', 'groq', 'openrouter', 'together', 'deepseek', 'custom']);
 const TRANSIENT_STATUS_CODES = new Set([502, 503, 504]);
@@ -232,6 +233,9 @@ export class ProxyService {
       });
       const cachedResponse = await CacheService.get(cacheHash);
       if (cachedResponse) {
+        const hitLatencyMs = Date.now() - startTime;
+        MetricsService.recordCacheResult(true);
+        MetricsService.recordProxyRequest(providerName, 200, hitLatencyMs);
         res.setHeader('X-CostWatcher-Cache', 'HIT');
         res.status(200).json(cachedResponse);
 
@@ -243,7 +247,7 @@ export class ProxyService {
             responseBody: cachedResponse,
             requestModel: requestedModel,
             statusCode: 200,
-            latencyMs: Date.now() - startTime,
+            latencyMs: hitLatencyMs,
             endUserId,
             tags,
             isCacheHit: true,
@@ -252,6 +256,7 @@ export class ProxyService {
 
         return;
       }
+      MetricsService.recordCacheResult(false);
     }
 
     if (!providerConn) {
@@ -377,6 +382,7 @@ export class ProxyService {
         res.end();
 
         const latencyMs = Date.now() - startTime;
+        MetricsService.recordProxyRequest(providerName, providerRes.status, latencyMs);
         const syntheticBody =
           providerName === 'gemini'
             ? { modelVersion: streamedModel, usageMetadata: streamedUsage }
@@ -404,6 +410,7 @@ export class ProxyService {
       if (isBinaryContentType(contentType)) {
         const buf = Buffer.from(await providerRes.arrayBuffer());
         const latencyMs = Date.now() - startTime;
+        MetricsService.recordProxyRequest(providerName, providerRes.status, latencyMs);
         res.setHeader('Content-Type', contentType);
         res.status(providerRes.status).send(buf);
 
@@ -428,6 +435,7 @@ export class ProxyService {
       // 3. JSON / text response
       const rawText = await providerRes.text();
       const latencyMs = Date.now() - startTime;
+      MetricsService.recordProxyRequest(providerName, providerRes.status, latencyMs);
       let responseBody: any = null;
       try {
         responseBody = rawText ? JSON.parse(rawText) : {};
@@ -465,6 +473,8 @@ export class ProxyService {
         .catch((err) => console.error('Failed to enqueue ingestion:', err));
     } catch (err: any) {
       console.error('Proxy error:', err);
+      const errStatus = err?.name === 'AbortError' ? 504 : 502;
+      MetricsService.recordProxyRequest(providerName, errStatus, Date.now() - startTime);
       if (!res.headersSent) {
         if (err?.name === 'AbortError') {
           res.status(504).json({ error: 'Upstream provider timed out' });

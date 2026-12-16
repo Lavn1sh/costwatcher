@@ -31,16 +31,27 @@ export const Login = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [signupAllowed, setSignupAllowed] = useState(true);
   const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
+  const [ssoProviders, setSsoProviders] = useState<{ id: string; name: string }[]>([]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authErr = params.get('auth_error');
+    if (authErr) {
+      setError(authErr);
+      params.delete('auth_error');
+      const nextUrl = params.toString() ? `${window.location.pathname}?${params.toString()}` : window.location.pathname;
+      window.history.replaceState({}, document.title, nextUrl);
+    }
+
     let cancelled = false;
     fetch('/api/v1/auth/config')
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (cancelled || !payload?.data) return;
-        const { signupAllowed: allowed, needsInitialSetup: initial } = payload.data;
+        const { signupAllowed: allowed, needsInitialSetup: initial, ssoProviders: providers } = payload.data;
         setSignupAllowed(Boolean(allowed));
         setNeedsInitialSetup(Boolean(initial));
+        if (Array.isArray(providers)) setSsoProviders(providers);
         if (!resetToken && initial) {
           setView('register');
         } else if (!resetToken && !allowed) {
@@ -237,6 +248,23 @@ export const Login = ({
                       : 'Sign In'
               }
             />
+
+            {view === 'login' && ssoProviders.length > 0 && (
+              <VStack gap={2}>
+                {ssoProviders.map((provider) => (
+                  <Button
+                    key={provider.id}
+                    type="button"
+                    variant="secondary"
+                    width="100%"
+                    label={`Sign in with ${provider.name}`}
+                    onClick={() => {
+                      window.location.href = '/api/v1/auth/oidc/login';
+                    }}
+                  />
+                ))}
+              </VStack>
+            )}
 
             {view === 'login' && (
               <Button
