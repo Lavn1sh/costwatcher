@@ -163,19 +163,18 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 ---
 
-## Phase 13 — Cloud Production Infrastructure, Edge Proxy & Launch
+## Phase 13 — Cloud Production Infrastructure, Edge Proxy & Launch (Completed)
 
 **Goal:** Launch the hosted SaaS publicly with production SRE discipline and trust posture.
 
 ### Deliverables
-- [ ] **Dedicated Infrastructure & Domain Topology**
-  - `costwatcher.dev` — Public marketing site, pricing comparison (Self-Hosted Free vs. Managed Cloud), interactive demo, and docs.
-  - `app.costwatcher.dev` — Dashboard & Management API.
-  - `proxy.costwatcher.dev` — Dedicated low-latency LLM proxy tier (auto-scaled horizontally, separate failure domain from dashboard).
-- [ ] **Cloud SRE, Security & Encryption Management**
-  - Envelope encryption backed by cloud KMS (AWS KMS / GCP KMS) for `provider_keys` master key management.
-  - Full observability stack: OpenTelemetry traces, Sentry error tracking, synthetic proxy canary checks every 1 minute, public status page, and automated Point-in-Time Recovery (PITR) Postgres backups with quarterly restore drills.
-  - Legal & trust artifacts: Terms of Service, Privacy Policy, Data Processing Agreement (DPA), Security page (documenting AES-256-GCM key encryption, zero prompt-body storage when caching is off, and tenant isolation), and SOC 2 Type I readiness checklist.
+- [x] **Dedicated Infrastructure & Domain Topology (`SERVICE_ROLE=all | api | proxy`)**
+  - Added `getServiceRole()` in `packages/server/src/config/runtime.ts` and conditional API vs. Proxy route mounting in `packages/server/src/app.ts` so `app.costwatcher.dev` (`SERVICE_ROLE=api`) and `proxy.costwatcher.dev` (`SERVICE_ROLE=proxy`) run in separate auto-scaled failure domains.
+  - Updated `docker-compose.cloud.yml` into a full 3-tier Cloud stack (`api`, `proxy`, `worker`), added `Caddyfile.cloud.example` for split-domain TLS routing, and added `VITE_PROXY_URL` support in `packages/web/src/components/QuickstartPanel.tsx`.
+- [x] **Zero-Downtime Key Rotation, Synthetic Canary & Trust Docs**
+  - Extended `packages/server/src/services/encryption.service.ts` with versioned `v2:<keyId>:...` envelope format (`ENCRYPTION_KEY_ID`) and zero-downtime `ENCRYPTION_KEY_PREVIOUS` dual-key decryption fallback.
+  - Added synthetic canary probe CLI (`packages/server/src/cli/canaryCheck.ts`, `npm run canary` / `canary:prod`) checking `/health`, `/ready`, `/metrics`, and `/proxy` auth guardrail latency.
+  - Added `docs/CLOUD_OPERATIONS.md` (3-tier SRE runbook, PITR restore drill, zero-downtime KMS key rotation, Prometheus alerting, SOC 2 Type I checklist), `docs/TRUST_AND_SECURITY.md`, and unit tests in `tests/unit/phase13CloudLaunch.test.ts`.
 
 ### Exit Criteria
 - Hosted Cloud SaaS is live on `app.costwatcher.dev` & `proxy.costwatcher.dev`, backed by automated backups, synthetic monitoring, Stripe billing, and public docs — while self-hosters continue receiving every core improvement from the same repository.

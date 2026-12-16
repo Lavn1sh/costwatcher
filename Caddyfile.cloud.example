@@ -1,0 +1,15 @@
+# Example Cloud SaaS split-domain TLS routing with Caddy
+# Routes dashboard/API traffic and high-throughput LLM proxy traffic to separate failure domains.
+
+{$APP_DOMAIN:app.costwatcher.dev} {
+  encode gzip zstd
+  reverse_proxy api:3000 {
+    flush_interval -1
+  }
+}
+
+{$PROXY_DOMAIN:proxy.costwatcher.dev} {
+  reverse_proxy proxy:3001 {
+    flush_interval -1
+  }
+}

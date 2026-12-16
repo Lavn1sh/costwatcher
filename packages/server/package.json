@@ -14,6 +14,8 @@
     "test:integration": "INTEGRATION_TEST=true vitest run tests/integration",
     "test:watch": "vitest",
     "bench:proxy": "tsx src/cli/benchmarkProxy.ts",
+    "canary": "tsx src/cli/canaryCheck.ts",
+    "canary:prod": "node dist/cli/canaryCheck.js",
     "db:migrate": "node-pg-migrate -m src/db/migrations up --envPath ../../.env",
     "db:migrate:prod": "node-pg-migrate -m dist/db/migrations up",
     "db:migrate:create": "node-pg-migrate -m src/db/migrations create",

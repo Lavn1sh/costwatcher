@@ -64,7 +64,9 @@ Seeds 8 users across `org_owner`, `org_admin`, `team_lead`, and `team_member` ro
 ## Documentation & SDKs
 
 - [API Reference & SDK Setup](./docs/API_REFERENCE.md)
-- [Deployment & Operations Runbook](./docs/DEPLOYMENT.md)
+- [Self-Hosted Deployment & Operations Runbook](./docs/DEPLOYMENT.md)
+- [Cloud SaaS SRE & Operations Runbook](./docs/CLOUD_OPERATIONS.md)
+- [Trust & Security Architecture](./docs/TRUST_AND_SECURITY.md)
 - [Self-Hosted → SaaS Master Plan](./planning/SELF_HOSTED_TO_SAAS_PLAN.md)
 - [Security Policy](./SECURITY.md) & [Contributing Guide](./CONTRIBUTING.md)
 - Node SDK helper: `packages/sdk/node/` | Python SDK helper: `packages/sdk/python/`

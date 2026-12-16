@@ -17,7 +17,8 @@ const TABS: { id: SnippetTab; label: string }[] = [
 export function QuickstartPanel({ apiKey }: { apiKey?: string | null }) {
   const toast = useToast();
   const [tab, setTab] = useState<SnippetTab>('curl');
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const envProxyOrigin = (import.meta as any).env?.VITE_PROXY_URL?.replace(/\/+$/, '');
+  const origin = envProxyOrigin || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
   const key = apiKey || '<YOUR_COSTWATCHER_TEAM_KEY>';
 
   const snippets: Record<SnippetTab, string> = {

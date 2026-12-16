@@ -9,7 +9,7 @@ import { initIngestionWorker, closeIngestionQueue } from './jobs/queue';
 import { RealtimeService } from './services/realtime.service';
 import { db } from './db/client';
 import { logger } from './utils/logger';
-import { getDeploymentMode, shouldRunCronJobs, shouldRunWorkers } from './config/runtime';
+import { getDeploymentMode, getServiceRole, shouldRunCronJobs, shouldRunWorkers } from './config/runtime';
 
 const port = process.env.PORT || 3000;
 
@@ -45,7 +45,7 @@ if (runWorkers) {
 
 const server = app.listen(port, () => {
   logger.info(
-    { port, deploymentMode: getDeploymentMode(), runWorkers, runCrons },
+    { port, deploymentMode: getDeploymentMode(), serviceRole: getServiceRole(), runWorkers, runCrons },
     `CostWatcher server running on port ${port}`
   );
 });

@@ -1,7 +1,9 @@
 export type DeploymentMode = 'self_hosted' | 'cloud';
 export type SignupMode = 'open' | 'first_org_only' | 'closed';
+export type ServiceRole = 'all' | 'api' | 'proxy';
 
 const VALID_SIGNUP_MODES = new Set<SignupMode>(['open', 'first_org_only', 'closed']);
+const VALID_SERVICE_ROLES = new Set<ServiceRole>(['all', 'api', 'proxy']);
 
 function parseOptionalBool(raw?: string): boolean | null {
   if (!raw) return null;
@@ -106,6 +108,20 @@ export function getTurnstileConfig(env: NodeJS.ProcessEnv = process.env): {
     siteKey,
     secretKey,
   };
+}
+
+/**
+ * Returns which HTTP responsibilities this process serves:
+ * - `all` (default): Dashboard API, static frontend, and `/proxy/*` gateway
+ * - `api`: Dashboard/Management API + static frontend only (e.g. `app.costwatcher.dev`)
+ * - `proxy`: High-throughput LLM reverse proxy only (e.g. `proxy.costwatcher.dev`)
+ */
+export function getServiceRole(env: NodeJS.ProcessEnv = process.env): ServiceRole {
+  const raw = env.SERVICE_ROLE?.trim().toLowerCase() as ServiceRole | undefined;
+  if (raw && VALID_SERVICE_ROLES.has(raw)) {
+    return raw;
+  }
+  return 'all';
 }
 
 /**

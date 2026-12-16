@@ -23,13 +23,14 @@ import { pricingRouter } from './routes/pricing';
 import { docsRouter } from './routes/docs';
 import { billingRouter, billingWebhookRouter } from './routes/billing';
 import { adminRouter } from './routes/admin';
-import { parseTrustProxy } from './config/runtime';
+import { parseTrustProxy, getServiceRole, ServiceRole } from './config/runtime';
 import { securityHeaders } from './middleware/security';
 
 export interface CreateAppOptions {
   enableHttpLogging?: boolean;
   enableRateLimiting?: boolean;
   serveStaticFrontend?: boolean;
+  serviceRole?: ServiceRole;
 }
 
 export function createApp(options: CreateAppOptions = {}): express.Express {
@@ -37,7 +38,10 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     enableHttpLogging = !process.env.VITEST,
     enableRateLimiting = !process.env.VITEST,
     serveStaticFrontend = !process.env.VITEST,
+    serviceRole = getServiceRole(),
   } = options;
+  const mountApi = serviceRole === 'all' || serviceRole === 'api';
+  const mountProxy = serviceRole === 'all' || serviceRole === 'proxy';
 
   const app = express();
 
@@ -171,36 +175,40 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     }
   });
 
-  // OpenAPI 3.0 documentation
-  app.use('/api/docs', docsRouter);
+  // OpenAPI 3.0 documentation & Management API routes (mounted for `all` and `api` roles)
+  if (mountApi) {
+    app.use('/api/docs', docsRouter);
 
-  // Stripe Billing Webhook (mounted BEFORE express.json so raw body bytes remain intact for HMAC verification)
-  app.use('/api/v1/billing/webhook', billingWebhookRouter);
+    // Stripe Billing Webhook (mounted BEFORE express.json so raw body bytes remain intact for HMAC verification)
+    app.use('/api/v1/billing/webhook', billingWebhookRouter);
 
-  // API Routes
-  app.use('/api/v1/auth', apiJsonParser, authLimiter, authRouter);
-  app.use('/api/v1/dashboard', apiJsonParser, globalLimiter, dashboardRoutes);
-  app.use('/api/v1/alerts', apiJsonParser, globalLimiter, alertsRouter);
-  app.use('/api/v1/teams', apiJsonParser, globalLimiter, teamsRouter);
-  app.use('/api/v1/org', apiJsonParser, globalLimiter, orgRouter);
-  app.use('/api/v1/invites', apiJsonParser, globalLimiter, invitationsRouter);
-  app.use('/api/v1/providers', apiJsonParser, globalLimiter, providersRouter);
-  app.use('/api/v1/policies', apiJsonParser, globalLimiter, policiesRouter);
-  app.use('/api/v1/budgets', apiJsonParser, globalLimiter, budgetsRouter);
-  app.use('/api/v1/pricing-rules', apiJsonParser, globalLimiter, pricingRouter);
-  app.use('/api/v1/billing', apiJsonParser, globalLimiter, billingRouter);
-  app.use('/api/v1/admin', apiJsonParser, globalLimiter, adminRouter);
+    // API Routes
+    app.use('/api/v1/auth', apiJsonParser, authLimiter, authRouter);
+    app.use('/api/v1/dashboard', apiJsonParser, globalLimiter, dashboardRoutes);
+    app.use('/api/v1/alerts', apiJsonParser, globalLimiter, alertsRouter);
+    app.use('/api/v1/teams', apiJsonParser, globalLimiter, teamsRouter);
+    app.use('/api/v1/org', apiJsonParser, globalLimiter, orgRouter);
+    app.use('/api/v1/invites', apiJsonParser, globalLimiter, invitationsRouter);
+    app.use('/api/v1/providers', apiJsonParser, globalLimiter, providersRouter);
+    app.use('/api/v1/policies', apiJsonParser, globalLimiter, policiesRouter);
+    app.use('/api/v1/budgets', apiJsonParser, globalLimiter, budgetsRouter);
+    app.use('/api/v1/pricing-rules', apiJsonParser, globalLimiter, pricingRouter);
+    app.use('/api/v1/billing', apiJsonParser, globalLimiter, billingRouter);
+    app.use('/api/v1/admin', apiJsonParser, globalLimiter, adminRouter);
+  }
 
-  // Proxy Routes
-  app.use('/proxy', proxyLimiter, proxyJsonParser, proxyRawParser, proxyRouter);
+  // Proxy Routes (mounted for `all` and `proxy` roles)
+  if (mountProxy) {
+    app.use('/proxy', proxyLimiter, proxyJsonParser, proxyRawParser, proxyRouter);
+  }
 
   // JSON 404 for unknown API or proxy routes
   app.use(['/api', '/proxy'], (_req, res) => {
     res.status(404).json({ error: 'Not Found' });
   });
 
-  // Serve static frontend in production
-  if (serveStaticFrontend) {
+  // Serve static frontend in production (only when serving API/Dashboard)
+  if (serveStaticFrontend && mountApi) {
     app.use(express.static(path.join(__dirname, '../../web/dist')));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(__dirname, '../../web/dist/index.html'));

@@ -23,23 +23,37 @@ function getKeyBuffer(): Buffer {
 export class EncryptionService {
   /**
    * Encrypts a string using the active ENCRYPTION_KEY.
+   * When `ENCRYPTION_KEY_ID` is set (e.g. KMS key version), outputs versioned format `v2:<keyId>:<iv>:<authTag>:<ciphertext>`;
+   * otherwise outputs standard `<iv>:<authTag>:<ciphertext>` for backward compatibility.
    */
   static encrypt(text: string): string {
-    return this.encryptWithKeyBuffer(text, getKeyBuffer());
+    const keyId = process.env.ENCRYPTION_KEY_ID?.trim();
+    const raw = this.encryptWithKeyBuffer(text, getKeyBuffer());
+    return keyId ? `v2:${keyId}:${raw}` : raw;
   }
 
   /**
    * Encrypts a string using an explicitly supplied key (used by key-rotation CLI).
    */
-  static encryptWithKey(text: string, rawKey: string): string {
-    return this.encryptWithKeyBuffer(text, deriveKeyBuffer(rawKey));
+  static encryptWithKey(text: string, rawKey: string, keyId?: string): string {
+    const raw = this.encryptWithKeyBuffer(text, deriveKeyBuffer(rawKey));
+    return keyId ? `v2:${keyId}:${raw}` : raw;
   }
 
   /**
-   * Decrypts a previously encrypted string using the active ENCRYPTION_KEY.
+   * Decrypts a previously encrypted string using `ENCRYPTION_KEY`, falling back seamlessly
+   * to `ENCRYPTION_KEY_PREVIOUS` when set to enable zero-downtime key rotation across replicas.
    */
   static decrypt(encryptedText: string): string {
-    return this.decryptWithKeyBuffer(encryptedText, getKeyBuffer());
+    try {
+      return this.decryptWithKeyBuffer(encryptedText, getKeyBuffer());
+    } catch (primaryErr) {
+      const previousKey = process.env.ENCRYPTION_KEY_PREVIOUS?.trim();
+      if (previousKey) {
+        return this.decryptWithKeyBuffer(encryptedText, deriveKeyBuffer(previousKey));
+      }
+      throw primaryErr;
+    }
   }
 
   /**
@@ -64,13 +78,26 @@ export class EncryptionService {
 
   private static decryptWithKeyBuffer(encryptedText: string, keyBuf: Buffer): string {
     const parts = encryptedText.split(':');
-    if (parts.length !== 3) {
+    let ivHex: string;
+    let authTagHex: string;
+    let encryptedData: string;
+
+    if (parts.length === 5 && parts[0] === 'v2') {
+      // Format: v2:<keyId>:<iv>:<authTag>:<encryptedData>
+      ivHex = parts[2];
+      authTagHex = parts[3];
+      encryptedData = parts[4];
+    } else if (parts.length === 3) {
+      // Legacy / standard format: <iv>:<authTag>:<encryptedData>
+      ivHex = parts[0];
+      authTagHex = parts[1];
+      encryptedData = parts[2];
+    } else {
       throw new Error('Invalid encrypted text format');
     }
 
-    const iv = Buffer.from(parts[0], 'hex');
-    const authTag = Buffer.from(parts[1], 'hex');
-    const encryptedData = parts[2];
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
 
     const decipher = crypto.createDecipheriv(ALGORITHM, keyBuf, iv);
     decipher.setAuthTag(authTag);

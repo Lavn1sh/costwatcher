@@ -1,9 +1,10 @@
-# Multi-replica Cloud SaaS topology:
-#   - `web`: stateless Express API + LLM proxy (horizontally scalable: `--scale web=3`)
-#   - `worker`: dedicated BullMQ ingestion worker + distributed-locked cron schedulers (`--scale worker=2`)
+# Multi-replica 3-Tier Cloud SaaS topology:
+#   - `api`:    Dashboard UI + Management API (`SERVICE_ROLE=api`, e.g. app.costwatcher.dev)
+#   - `proxy`:  Dedicated low-latency LLM reverse proxy (`SERVICE_ROLE=proxy`, e.g. proxy.costwatcher.dev)
+#   - `worker`: Dedicated BullMQ ingestion worker + distributed-locked cron schedulers
 #
 # Run migrations as a one-off release step before rolling out:
-#   docker compose -f docker-compose.cloud.yml run --rm web npm run db:migrate:prod --workspace=@costwatcher/server
+#   docker compose -f docker-compose.cloud.yml run --rm api npm run db:migrate:prod --workspace=@costwatcher/server
 
 x-common-env: &common-env
   NODE_ENV: production
@@ -18,6 +19,8 @@ x-common-env: &common-env
   REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
   ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+  ENCRYPTION_KEY_ID: ${ENCRYPTION_KEY_ID:-}
+  ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
   FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be set}
   ALLOW_PRIVATE_PROVIDER_URLS: "false"
   ORG_PROXY_RPM_LIMIT: ${ORG_PROXY_RPM_LIMIT:-3000}
@@ -39,18 +42,37 @@ x-common-env: &common-env
   SUPER_ADMIN_EMAILS: ${SUPER_ADMIN_EMAILS:-}
 
 services:
-  web:
+  api:
     image: ghcr.io/${COSTWATCHER_IMAGE:-lavn1sh/costwatcher}:${COSTWATCHER_TAG:-latest}
     ports:
-      - "${PORT:-3000}:3000"
+      - "${API_PORT:-3000}:3000"
     environment:
       <<: *common-env
+      SERVICE_ROLE: api
       RUN_WORKERS: "false"
       RUN_CRON_JOBS: "false"
       PORT: 3000
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  proxy:
+    image: ghcr.io/${COSTWATCHER_IMAGE:-lavn1sh/costwatcher}:${COSTWATCHER_TAG:-latest}
+    ports:
+      - "${PROXY_PORT:-3001}:3001"
+    environment:
+      <<: *common-env
+      SERVICE_ROLE: proxy
+      RUN_WORKERS: "false"
+      RUN_CRON_JOBS: "false"
+      PORT: 3001
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/ready"]
       interval: 15s
       timeout: 5s
       retries: 3
