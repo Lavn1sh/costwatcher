@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral';
 import { AppShell } from '@astryxdesign/core/AppShell';
@@ -33,13 +33,14 @@ import {
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
-import { Login } from './components/Login';
-import { Join } from './components/Join';
-import { Teams } from './components/Teams';
-import { Settings } from './components/Settings';
-import { Users } from './components/Users';
-import { Policies } from './components/Policies';
 import { EmptyState, ErrorBanner, Skeleton, SkeletonRows } from './components/ui';
+
+const Login = lazy(() => import('./components/Login').then((m) => ({ default: m.Login })));
+const Join = lazy(() => import('./components/Join').then((m) => ({ default: m.Join })));
+const Teams = lazy(() => import('./components/Teams').then((m) => ({ default: m.Teams })));
+const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
+const Users = lazy(() => import('./components/Users').then((m) => ({ default: m.Users })));
+const Policies = lazy(() => import('./components/Policies').then((m) => ({ default: m.Policies })));
 
 // --- COMPONENTS ---
 
@@ -459,11 +460,19 @@ function DashboardApp() {
     const resetToken = urlParams.get('reset');
     return (
       <Theme theme={neutralTheme} mode={mode}>
-        {inviteToken ? (
-          <Join token={inviteToken} mode={mode} onToggleMode={toggleMode} />
-        ) : (
-          <Login resetToken={resetToken} mode={mode} onToggleMode={toggleMode} />
-        )}
+        <Suspense
+          fallback={
+            <div style={{ minHeight: '100svh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--cw-bg)' }}>
+              <Text type="supporting" color="secondary">Loading...</Text>
+            </div>
+          }
+        >
+          {inviteToken ? (
+            <Join token={inviteToken} mode={mode} onToggleMode={toggleMode} />
+          ) : (
+            <Login resetToken={resetToken} mode={mode} onToggleMode={toggleMode} />
+          )}
+        </Suspense>
       </Theme>
     );
   }
@@ -1416,10 +1425,12 @@ function DashboardApp() {
                 </VStack>
               )}
 
-              {activeNav === 'Teams' && <Teams />}
-              {activeNav === 'Users' && <Users />}
-              {activeNav === 'Settings' && <Settings />}
-              {activeNav === 'Policies' && <Policies />}
+              <Suspense fallback={<Card padding={6}><SkeletonRows rows={5} height={48} /></Card>}>
+                {activeNav === 'Teams' && <Teams />}
+                {activeNav === 'Users' && <Users />}
+                {activeNav === 'Settings' && <Settings />}
+                {activeNav === 'Policies' && <Policies />}
+              </Suspense>
             </VStack>
           </LayoutContent>
         </Layout>

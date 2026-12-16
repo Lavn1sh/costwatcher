@@ -1,105 +1,83 @@
-# CostWatcher 💰👀
+# CostWatcher
 
-**CostWatcher** is a lightweight, self-hosted proxy and dashboard for attributing and monitoring third-party API usage (OpenAI, Anthropic, Gemini, etc.) by team and project. It is built from the ground up with a strict **multi-tenant architecture**, ensuring complete data isolation between different organizations and teams.
+**CostWatcher** is a lightweight, open-source, self-hosted LLM reverse proxy and AI FinOps control plane. It sits between your applications and third-party or private LLM providers (OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Together, DeepSeek, or custom OpenAI-compatible gateways) to deliver real-time spend attribution, hard/soft budget enforcement, exact-match prompt caching, anomaly detection, and direct alerting.
 
-Stop flying blind with your AI API costs. CostWatcher sits between your application and your AI providers, giving you real-time visibility, strict budget enforcement, anomaly detection, and granular Role-Based Access Control (RBAC).
+It is built from the ground up with strict **multi-tenant organization and team isolation**, supporting both single-company self-hosting (`DEPLOYMENT_MODE=self_hosted`, default) and multi-tenant hosted cloud deployments (`DEPLOYMENT_MODE=cloud`).
 
 ---
 
-## 🖼️ Dashboard
+## Dashboard
+
 <img width="1857" height="938" alt="costwatcher-dashboard" src="https://github.com/user-attachments/assets/2431603c-804a-4062-9231-43f825ccc605" />
 
+---
 
-## 🏗️ Architecture
+## Key Capabilities
 
-```mermaid
-graph TD
-    subgraph Clients
-        App[Your Application]
-    end
+- **Drop-In Multi-Provider Proxy:** Supports OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Together AI, DeepSeek, and custom OpenAI-compatible gateways (JSON, SSE streaming with usage injection, and binary/multipart payloads).
+- **Accurate Token & Cost Accounting:** Versioned pricing catalog with global defaults + per-organization overrides, dated snapshot prefix matching, and cached input / reasoning token accounting.
+- **Strict Multi-Tenant RBAC:** Granular roles (`org_owner`, `org_admin`, `team_lead`, `team_member`), team/project scoping, per-key `allowed_models`, `rate_limit_rpm`, and `expires_at` guardrails, plus full audit logging.
+- **Budgets & Guardrails:** Recurring monthly team budgets with `alert` (soft warning header) or `block` (`HTTP 429`) enforcement, plus Redis exact-match prompt caching.
+- **Anomaly Detection & Direct Alerting:** Statistical Z-score spike detection, threshold policies, efficiency tips, and direct delivery to Slack, Discord, HMAC-SHA256 signed Webhooks, and SMTP Email.
+- **Observability & Exports:** Real-time SSE live request feed, executive PDF & CSV reports, Prometheus `GET /metrics`, `/health` & `/ready` probes, OpenAPI 3.0 explorer (`/api/docs`), and Admin System Status diagnostics.
+- **Enterprise Auth Ready:** Short-lived JWTs with rotating `httpOnly` refresh cookies, configurable `SIGNUP_MODE` (`first_org_only` / `open` / `closed`), and optional OIDC / SSO (Okta, Google Workspace, Keycloak, Authentik, Entra ID).
 
-    subgraph CostWatcher
-        Proxy[CostWatcher Proxy\nNode.js/Express]
-        Job[Background Jobs\nNode-Cron]
-        Web[Dashboard\nReact/Vite/Astryx]
-        DB[(PostgreSQL)]
-        Cache[(Redis)]
-    end
+---
 
-    subgraph Providers
-        OpenAI[OpenAI]
-        Anthropic[Anthropic]
-        Gemini[Google Gemini]
-    end
+## 5-Minute Self-Hosted Deployment
 
-    App -- "1. API Request\n(Bearer <TeamKey>)" --> Proxy
-    Proxy -- "2. Check Cache/DB\nValidate Key & Budget" --> Cache
-    Proxy -- "3. Forward Request" --> Providers
-    Providers -- "4. Streaming/JSON Response" --> Proxy
-    Proxy -- "5. Log Usage async" --> DB
-    Proxy -- "6. Return Response" --> App
-    
-    Job -- "Hourly Anomaly & Budget Scans" --> DB
-    Job -- "Slack/Email Alerts" --> DB
-    
-    Web -- "Fetch Metrics & Alerts" --> DB
+```bash
+git clone https://github.com/lavn1sh/costwatcher.git
+cd costwatcher
+cp .env.example .env
+# Set strong random secrets for JWT_SECRET and ENCRYPTION_KEY in .env (e.g. `openssl rand -hex 32`)
+docker compose -f docker-compose.selfhost.yml up -d
 ```
 
-## ✨ Features
+- Database migrations run automatically on boot via Postgres advisory lock (`AUTO_MIGRATE=true`).
+- Open `http://localhost:3000` to complete the **Initial Admin Setup** (once the first organization is created, public registration automatically locks to invite-only under `SIGNUP_MODE=first_org_only`).
+- For automatic HTTPS via Caddy, set `COSTWATCHER_DOMAIN` and `FRONTEND_URL` in `.env` and run `docker compose -f docker-compose.selfhost.yml --profile tls up -d`.
 
-- **Multi-Tenant Architecture 🏢:** Fully supports multiple independent organizations on a single instance.
-- **Strict Role-Based Access Control 🔒:** Isolate data down to the team level. Org Admins can see everything; Team Leads can manage their team's budget; Team Members only see their team's metrics and keys.
-- **Universal LLM Proxy:** Drop-in replacement for OpenAI/Anthropic SDK base URLs.
-- **Real-Time Dashboards:** Built with React, Recharts, and Astryx Design.
-- **Budget Monitoring:** Set monthly budgets per team and get alerted when thresholds (80%, 100%) are crossed.
-- **Anomaly Detection:** Statistical analysis (Z-score based) detects unexpected spend spikes within 15-minute tumbling windows.
-- **CSV Exports:** Download granular cost reports instantly.
+See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for backups, `ENCRYPTION_KEY` rotation, Prometheus scraping, OIDC setup, and managed PaaS deployment.
 
 ---
 
-## 📚 Documentation
+## Local Development
 
-Detailed documentation is available in the `docs/` folder:
-- [API Reference Guide](./docs/API_REFERENCE.md) - How to configure your OpenAI/Anthropic SDKs to route through CostWatcher.
-- [Deployment Guide](./docs/DEPLOYMENT.md) - Step-by-step instructions for deploying to self-hosted environments or Render's Free Tier.
+```bash
+nvm use 24
+npm install
+cp .env.example .env
+docker compose up -d
+npm run db:migrate --workspace=@costwatcher/server
+npm run dev
+```
 
----
-
-## 🚀 Quick Start (Development)
-
-1. Clone the repository
-2. Switch to Node 24: `nvm use 24`
-3. Install dependencies: `npm install`
-4. Copy environment configuration: `cp .env.example .env`
-5. Start the infrastructure (Postgres & Redis): `docker compose up -d`
-6. Run database migrations: `npm run db:migrate --workspace=@costwatcher/server`
-7. Start the development servers: `npm run dev`
-
-### Demoing the App
-To populate a complete multi-team, multi-role **Acme Corp** demo organization (8 users across `org_owner`, `org_admin`, `team_lead`, and `team_member` roles, 4 teams, scoped proxy keys, budgets, policies, 30 days of multi-provider telemetry, and live anomaly/budget alerts):
+### Seed the Multi-Role Acme Corp Demo
 ```bash
 npm run db:seed:demo --workspace=@costwatcher/server
 ```
-All demo accounts use password `password123` (e.g., `owner@acme.com`, `admin@acme.com`, `eng.lead@acme.com`, `product.lead@acme.com`, `alice@acme.com`, `claire@acme.com`). The script prints the full role matrix and team proxy keys when finished. Log in at `http://localhost:5173` to explore!
+Seeds 8 users across `org_owner`, `org_admin`, `team_lead`, and `team_member` roles (password: `password123`, e.g. `owner@acme.com`, `admin@acme.com`, `eng.lead@acme.com`, `alice@acme.com`), 4 teams, scoped proxy keys, budgets, policies, 30 days of telemetry, and live alerts.
 
 ---
 
-## 🚢 Production Deployment
+## Documentation & SDKs
 
-CostWatcher is built to be easily deployed via Docker Compose.
-
-1. Ensure your `.env` is configured with production secrets.
-2. Build and start the unified container:
-```bash
-docker compose -f docker-compose.prod.yml up --build -d
-```
-In production, the React frontend is statically built and served directly by the Express backend, eliminating CORS issues and the need for a separate Nginx container.
+- [API Reference & SDK Setup](./docs/API_REFERENCE.md)
+- [Deployment & Operations Runbook](./docs/DEPLOYMENT.md)
+- [Self-Hosted → SaaS Master Plan](./planning/SELF_HOSTED_TO_SAAS_PLAN.md)
+- [Security Policy](./SECURITY.md) & [Contributing Guide](./CONTRIBUTING.md)
+- Node SDK helper: `packages/sdk/node/` | Python SDK helper: `packages/sdk/python/`
+- Live OpenAPI 3.0 Explorer: `GET /api/docs`
 
 ---
 
-## 📁 Repository Structure
+## Repository Structure
 
-CostWatcher is a monorepo using NPM Workspaces:
-- `packages/server/`: Node.js, Express, PostgreSQL, Redis, node-cron.
-- `packages/web/`: React 18, Vite, Astryx Design System, Recharts.
-- `packages/core/`: Shared TS interfaces and utilities (stretch).
+- `packages/server/` — Express API, multi-provider LLM proxy, BullMQ worker, cron jobs, Postgres migrations, CLI utilities (`key:rotate`, `bench:proxy`)
+- `packages/web/` — React 19, Vite 8 (code-split), Recharts, Astryx UI (light & dark themes)
+- `packages/sdk/` — Lightweight Node (`@costwatcher/sdk`) and Python SDK helpers
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
