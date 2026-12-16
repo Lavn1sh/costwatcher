@@ -27,32 +27,29 @@ describe('End-to-End Integration Suite (Postgres + Redis + Proxy + BullMQ)', () 
     process.env.SIGNUP_MODE = 'first_org_only';
     process.env.ALLOW_PRIVATE_PROVIDER_URLS = 'true';
 
-    // Clean operational tables while preserving seeded providers + global default pricing_rules
-    await db.query(`
-      TRUNCATE TABLE
-        audit_logs,
-        alerts,
-        policy_channels,
-        policies,
-        notification_channels,
-        budgets,
-        daily_tag_cost,
-        daily_team_cost,
-        cost_records,
-        usage_events,
-        api_keys,
-        projects,
-        provider_keys,
-        team_members,
-        teams,
-        invitations,
-        password_reset_tokens,
-        refresh_tokens,
-        users,
-        organizations
-      CASCADE
-    `);
+    // Clean operational data row-by-row (never TRUNCATE organizations CASCADE, which would
+    // also truncate child FK table pricing_rules including global org_id IS NULL defaults!)
+    await db.query('DELETE FROM audit_logs');
+    await db.query('DELETE FROM alerts');
+    await db.query('DELETE FROM policy_channels');
+    await db.query('DELETE FROM policies');
+    await db.query('DELETE FROM notification_channels');
+    await db.query('DELETE FROM budgets');
+    await db.query('DELETE FROM daily_tag_cost');
+    await db.query('DELETE FROM daily_team_cost');
+    await db.query('DELETE FROM cost_records');
+    await db.query('DELETE FROM usage_events');
+    await db.query('DELETE FROM api_keys');
+    await db.query('DELETE FROM projects');
+    await db.query('DELETE FROM provider_keys');
+    await db.query('DELETE FROM team_members');
+    await db.query('DELETE FROM teams');
+    await db.query('DELETE FROM invitations');
+    await db.query('DELETE FROM password_reset_tokens');
+    await db.query('DELETE FROM refresh_tokens');
     await db.query('DELETE FROM pricing_rules WHERE org_id IS NOT NULL');
+    await db.query('DELETE FROM users');
+    await db.query('DELETE FROM organizations');
     await redisConnection.flushdb();
 
     // Start mock OpenAI upstream server
