@@ -221,8 +221,8 @@ export class OidcService {
     try {
       await client.query('BEGIN');
       const userRes = await client.query(
-        `INSERT INTO users (org_id, email, password_hash, role, name)
-         VALUES ($1, $2, $3, 'team_member', $4)
+        `INSERT INTO users (org_id, email, password_hash, role, name, email_verified_at)
+         VALUES ($1, $2, $3, 'team_member', $4, now())
          RETURNING id, org_id, email, role, name`,
         [orgId, normalizedEmail, randomPasswordHash, name.trim() || normalizedEmail.split('@')[0]]
       );

@@ -82,6 +82,33 @@ export function getIngestionWorkerConcurrency(env: NodeJS.ProcessEnv = process.e
 }
 
 /**
+ * Controls whether new accounts must verify their email address before issuing proxy keys or outbound alerts.
+ * Defaults to `true` in `cloud` mode and `false` in `self_hosted` mode.
+ */
+export function isEmailVerificationRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = parseOptionalBool(env.REQUIRE_EMAIL_VERIFICATION);
+  if (explicit !== null) return explicit;
+  return getDeploymentMode(env) === 'cloud';
+}
+
+/**
+ * Optional Cloudflare Turnstile CAPTCHA configuration for public auth endpoints.
+ */
+export function getTurnstileConfig(env: NodeJS.ProcessEnv = process.env): {
+  enabled: boolean;
+  siteKey: string | null;
+  secretKey: string | null;
+} {
+  const siteKey = env.TURNSTILE_SITE_KEY?.trim() || null;
+  const secretKey = env.TURNSTILE_SECRET_KEY?.trim() || null;
+  return {
+    enabled: Boolean(siteKey && secretKey),
+    siteKey,
+    secretKey,
+  };
+}
+
+/**
  * Parses Express `trust proxy` configuration from `TRUST_PROXY`.
  * Defaults to `1` in production (single reverse proxy hop like Nginx/Caddy/Render) and `false` in dev.
  */

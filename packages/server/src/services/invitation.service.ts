@@ -91,10 +91,10 @@ export class InvitationService {
 
       const passwordHash = await bcrypt.hash(password, 10);
 
-      // Create user
+      // Create user (marked verified since they redeemed an emailed invite token)
       const userRes = await client.query(
-        `INSERT INTO users (org_id, email, password_hash, role, name)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+        `INSERT INTO users (org_id, email, password_hash, role, name, email_verified_at)
+         VALUES ($1, $2, $3, $4, $5, now()) RETURNING id`,
         [invite.org_id, invite.email.trim().toLowerCase(), passwordHash, invite.role, name.trim()]
       );
       

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as nodemailer from 'nodemailer';
+import bcrypt from 'bcrypt';
 import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { AuditService } from '../services/audit.service';
@@ -7,6 +8,7 @@ import { connection as redisConnection, ingestionQueue } from '../jobs/queue';
 import { getDeploymentMode, getSignupMode } from '../config/runtime';
 import { getOidcConfig } from '../services/oidc.service';
 import { RealtimeService } from '../services/realtime.service';
+import { clearRefreshCookie } from './auth';
 
 export const orgRouter = Router();
 
@@ -243,5 +245,160 @@ orgRouter.post('/system-status/test-smtp', requireRole(['org_admin', 'org_owner'
     res.json({ data: { message: `Test email sent to ${req.user!.email}` } });
   } catch (err: any) {
     res.status(502).json({ error: `SMTP test failed: ${err?.message || 'Unable to connect'}` });
+  }
+});
+
+// GET /api/v1/org/onboarding-status — 3-step guided setup progress for new organizations
+orgRouter.get('/onboarding-status', async (req, res) => {
+  try {
+    const orgId = req.user!.orgId;
+    const [provRes, keyRes, usageRes, budgetRes, chanRes] = await Promise.all([
+      db.query('SELECT EXISTS(SELECT 1 FROM provider_keys WHERE org_id = $1) AS ok', [orgId]),
+      db.query(
+        `SELECT EXISTS(
+           SELECT 1 FROM api_keys k
+           JOIN teams t ON k.team_id = t.id
+           WHERE t.org_id = $1 AND k.is_active = true
+         ) AS ok`,
+        [orgId]
+      ),
+      db.query('SELECT EXISTS(SELECT 1 FROM usage_events WHERE org_id = $1) AS ok', [orgId]),
+      db.query(
+        `SELECT EXISTS(
+           SELECT 1 FROM budgets b
+           JOIN teams t ON b.team_id = t.id
+           WHERE t.org_id = $1
+         ) AS ok`,
+        [orgId]
+      ),
+      db.query(
+        'SELECT EXISTS(SELECT 1 FROM notification_channels WHERE org_id = $1 AND is_active = true) AS ok',
+        [orgId]
+      ),
+    ]);
+
+    const hasProviderKey = Boolean(provRes.rows[0]?.ok);
+    const hasApiKey = Boolean(keyRes.rows[0]?.ok);
+    const hasFirstRequest = Boolean(usageRes.rows[0]?.ok);
+    const hasBudgetOrChannel = Boolean(budgetRes.rows[0]?.ok || chanRes.rows[0]?.ok);
+
+    const step1 = hasProviderKey;
+    const step2 = hasApiKey && hasFirstRequest;
+    const step3 = hasBudgetOrChannel;
+    const completedCount = [step1, step2, step3].filter(Boolean).length;
+
+    res.json({
+      data: {
+        hasProviderKey,
+        hasApiKey,
+        hasFirstRequest,
+        hasBudgetOrChannel,
+        completedCount,
+        totalSteps: 3,
+      },
+    });
+  } catch (err) {
+    console.error('Error fetching onboarding status:', err);
+    res.status(500).json({ error: 'Failed to load onboarding status' });
+  }
+});
+
+// GET /api/v1/org/export — GDPR/CCPA self-serve organization data export (org_owner only; excludes secrets & password hashes)
+orgRouter.get('/export', requireRole(['org_owner']), async (req, res) => {
+  try {
+    const orgId = req.user!.orgId;
+    const [orgRes, usersRes, teamsRes, projectsRes, keysRes, provRes, budgetsRes, policiesRes, channelsRes, alertsRes, rollupsRes, auditRes] =
+      await Promise.all([
+        db.query('SELECT id, name, slug, created_at FROM organizations WHERE id = $1', [orgId]),
+        db.query('SELECT id, name, email, role, email_verified_at, created_at FROM users WHERE org_id = $1 ORDER BY created_at ASC', [orgId]),
+        db.query('SELECT id, name, slug, cache_enabled, cache_ttl_seconds, created_at FROM teams WHERE org_id = $1 ORDER BY name ASC', [orgId]),
+        db.query(
+          `SELECT p.id, p.team_id, p.name, p.slug, p.created_at
+           FROM projects p JOIN teams t ON p.team_id = t.id WHERE t.org_id = $1`,
+          [orgId]
+        ),
+        db.query(
+          `SELECT k.id, k.team_id, k.project_id, k.label, k.key_prefix, k.is_active, k.allowed_models, k.rate_limit_rpm, k.expires_at, k.last_used_at, k.created_at
+           FROM api_keys k JOIN teams t ON k.team_id = t.id WHERE t.org_id = $1`,
+          [orgId]
+        ),
+        db.query(
+          'SELECT id, provider, team_id, custom_base_url, created_at, updated_at FROM provider_keys WHERE org_id = $1',
+          [orgId]
+        ),
+        db.query(
+          `SELECT b.id, b.team_id, b.month, b.amount, b.alert_threshold_pct, b.enforcement_mode, b.recurring
+           FROM budgets b JOIN teams t ON b.team_id = t.id WHERE t.org_id = $1`,
+          [orgId]
+        ),
+        db.query('SELECT id, team_id, name, condition_type, condition_value, severity, is_active, created_at FROM policies WHERE org_id = $1', [orgId]),
+        db.query('SELECT id, team_id, name, type, is_active, created_at FROM notification_channels WHERE org_id = $1', [orgId]),
+        db.query('SELECT id, team_id, type, severity, status, title, details, created_at FROM alerts WHERE org_id = $1 ORDER BY created_at DESC LIMIT 500', [orgId]),
+        db.query('SELECT team_id, provider_id, model, date, total_cost, total_input_units, total_output_units, request_count, cache_hits FROM daily_team_cost WHERE org_id = $1 ORDER BY date DESC LIMIT 5000', [orgId]),
+        db.query('SELECT id, actor_id, action, target_type, target_id, metadata, created_at FROM audit_logs WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1000', [orgId]),
+      ]);
+
+    const org = orgRes.rows[0];
+    const exportPayload = {
+      exported_at: new Date().toISOString(),
+      organization: org,
+      users: usersRes.rows,
+      teams: teamsRes.rows,
+      projects: projectsRes.rows,
+      api_keys: keysRes.rows,
+      provider_integrations: provRes.rows,
+      budgets: budgetsRes.rows,
+      policies: policiesRes.rows,
+      notification_channels: channelsRes.rows,
+      alerts: alertsRes.rows,
+      daily_team_cost: rollupsRes.rows,
+      audit_logs: auditRes.rows,
+    };
+
+    const slug = org?.slug || 'organization';
+    const dateStr = new Date().toISOString().split('T')[0];
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="costwatcher-export-${slug}-${dateStr}.json"`);
+    res.send(JSON.stringify(exportPayload, null, 2));
+  } catch (err) {
+    console.error('Error exporting organization data:', err);
+    res.status(500).json({ error: 'Failed to export organization data' });
+  }
+});
+
+// DELETE /api/v1/org — Self-serve permanent organization deletion (org_owner only; requires password + slug confirmation)
+orgRouter.delete('/', requireRole(['org_owner']), async (req, res) => {
+  try {
+    const { password, confirmSlug } = req.body || {};
+    if (!password || !confirmSlug) {
+      return res.status(400).json({ error: 'password and confirmSlug are required to delete your organization.' });
+    }
+
+    const [orgRes, ownerRes] = await Promise.all([
+      db.query('SELECT id, slug FROM organizations WHERE id = $1', [req.user!.orgId]),
+      db.query('SELECT id, password_hash FROM users WHERE id = $1 AND org_id = $2', [req.user!.id, req.user!.orgId]),
+    ]);
+
+    if (orgRes.rows.length === 0 || ownerRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+
+    if (String(confirmSlug).trim() !== orgRes.rows[0].slug) {
+      return res.status(400).json({ error: 'Organization slug confirmation does not match.' });
+    }
+
+    const passwordValid = await bcrypt.compare(String(password), ownerRes.rows[0].password_hash);
+    if (!passwordValid) {
+      return res.status(401).json({ error: 'Incorrect password.' });
+    }
+
+    // Delete the organization (cascades teams, keys, provider_keys, budgets, alerts, policies, users, usage_events, pricing overrides)
+    await db.query('DELETE FROM organizations WHERE id = $1', [req.user!.orgId]);
+    clearRefreshCookie(res);
+
+    res.json({ data: { message: 'Organization permanently deleted.' } });
+  } catch (err) {
+    console.error('Error deleting organization:', err);
+    res.status(500).json({ error: 'Failed to delete organization' });
   }
 });

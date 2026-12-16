@@ -4,6 +4,7 @@ import { AuthService, SignupDisabledError } from '../services/auth.service';
 import { AuditService } from '../services/audit.service';
 import { OidcService, isOidcConfigured } from '../services/oidc.service';
 import { requireAuth } from '../middleware/auth';
+import { verifyTurnstileToken } from '../utils/turnstile';
 
 const router = Router();
 
@@ -22,6 +23,7 @@ const registerSchema = z.object({
   email: z.string().trim().email('Valid email is required').max(255),
   password: z.string().min(8, 'Password must be at least 8 characters long').max(200),
   orgName: z.string().trim().min(1, 'Organization name is required').max(120),
+  turnstileToken: z.string().optional(),
 });
 
 const changePasswordSchema = z.object({
@@ -31,6 +33,11 @@ const changePasswordSchema = z.object({
 
 const forgotPasswordSchema = z.object({
   email: z.string().trim().email('Valid email is required'),
+  turnstileToken: z.string().optional(),
+});
+
+const verifyEmailSchema = z.object({
+  token: z.string().trim().min(1, 'Verification token is required'),
 });
 
 const resetPasswordSchema = z.object({
@@ -169,6 +176,11 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Missing required fields' });
     }
 
+    const botCheck = await verifyTurnstileToken(parsed.data.turnstileToken, req.ip);
+    if (!botCheck.ok) {
+      return res.status(400).json({ error: botCheck.error || 'Bot verification failed' });
+    }
+
     const { name, email, password, orgName } = parsed.data;
     const session = await AuthService.register(name, email, password, orgName);
     setRefreshCookie(res, session.refreshToken);
@@ -252,11 +264,37 @@ router.post('/forgot-password', async (req, res) => {
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Email is required' });
     }
+    const botCheck = await verifyTurnstileToken(parsed.data.turnstileToken, req.ip);
+    if (!botCheck.ok) {
+      return res.status(400).json({ error: botCheck.error || 'Bot verification failed' });
+    }
     await AuthService.requestPasswordReset(parsed.data.email);
     res.json({ data: { message: 'If an account with that email exists, a reset link has been sent.' } });
   } catch (error) {
     console.error('Forgot password error:', error);
     res.status(500).json({ error: 'Failed to process password reset request' });
+  }
+});
+
+router.post('/verify-email', async (req, res) => {
+  try {
+    const parsed = verifyEmailSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'token is required' });
+    }
+    await AuthService.verifyEmail(parsed.data.token);
+    res.json({ data: { message: 'Email verified successfully.' } });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message || 'Invalid or expired verification token' });
+  }
+});
+
+router.post('/resend-verification', requireAuth, async (req, res) => {
+  try {
+    await AuthService.resendVerificationEmail(req.user!.id);
+    res.json({ data: { message: 'Verification email sent.' } });
+  } catch (error: any) {
+    res.status(400).json({ error: error.message || 'Failed to resend verification email' });
   }
 });
 

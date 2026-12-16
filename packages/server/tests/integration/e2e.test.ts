@@ -45,6 +45,7 @@ describe('End-to-End Integration Suite (Postgres + Redis + Proxy + BullMQ)', () 
     await db.query('DELETE FROM team_members');
     await db.query('DELETE FROM teams');
     await db.query('DELETE FROM invitations');
+    await db.query('DELETE FROM email_verification_tokens');
     await db.query('DELETE FROM password_reset_tokens');
     await db.query('DELETE FROM refresh_tokens');
     await db.query('DELETE FROM pricing_rules WHERE org_id IS NOT NULL');

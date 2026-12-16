@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { AlertingService } from '../services/alerting.service';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, requireVerifiedEmail } from '../middleware/auth';
 import { db } from '../db/client';
 
 const router = Router();
@@ -88,7 +88,7 @@ router.post('/:id/resolve', requireRole(['org_owner', 'org_admin', 'team_lead'])
 });
 
 // POST /api/v1/alerts/:id/notify — Push alert directly to connected Slack/Discord/Webhook/Email channels
-router.post('/:id/notify', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+router.post('/:id/notify', requireRole(['org_owner', 'org_admin', 'team_lead']), requireVerifiedEmail, async (req, res) => {
   try {
     const { id } = req.params;
 

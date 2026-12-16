@@ -32,6 +32,11 @@ const openApiSpec = {
     '/api/v1/auth/change-password': { post: { tags: ['Auth'], security: [{ bearerAuth: [] }], summary: 'Change password and revoke other sessions', responses: { '200': { description: 'Updated' } } } },
     '/api/v1/auth/forgot-password': { post: { tags: ['Auth'], summary: 'Request password reset email link', responses: { '200': { description: 'Accepted' } } } },
     '/api/v1/auth/reset-password': { post: { tags: ['Auth'], summary: 'Complete password reset using reset token', responses: { '200': { description: 'Password reset' } } } },
+    '/api/v1/auth/verify-email': { post: { tags: ['Auth'], summary: 'Verify account email address with emailed token', responses: { '200': { description: 'Verified' } } } },
+    '/api/v1/auth/resend-verification': { post: { tags: ['Auth'], security: [{ bearerAuth: [] }], summary: 'Resend email verification link', responses: { '200': { description: 'Sent' } } } },
+    '/api/v1/org/onboarding-status': { get: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: '3-step guided onboarding progress for current organization', responses: { '200': { description: 'Onboarding progress' } } } },
+    '/api/v1/org/export': { get: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: 'Download JSON archive of organization metadata and cost rollups (org_owner)', responses: { '200': { description: 'JSON export' } } } },
+    '/api/v1/org': { delete: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: 'Permanently delete organization with password + slug confirmation (org_owner)', responses: { '200': { description: 'Deleted' } } } },
     '/proxy/{provider}/{path}': {
       post: {
         tags: ['Proxy'],

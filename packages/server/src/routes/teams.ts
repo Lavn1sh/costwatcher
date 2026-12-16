@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/client';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, requireVerifiedEmail } from '../middleware/auth';
 import crypto from 'crypto';
 import { AuditService } from '../services/audit.service';
 import { KeyResolver } from '../proxy/keyResolver';
@@ -220,7 +220,7 @@ teamsRouter.get('/:id/keys', async (req, res) => {
 });
 
 // Create API key for team
-teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+teamsRouter.post('/:id/keys', requireRole(['org_owner', 'org_admin', 'team_lead']), requireVerifiedEmail, async (req, res) => {
   try {
     if (!(await verifyTeamMemberAccess(req, req.params.id, true))) {
       return res.status(403).json({ error: 'Forbidden' });

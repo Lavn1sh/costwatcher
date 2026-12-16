@@ -6,6 +6,7 @@ export interface AuthUser {
   role: string;
   name: string;
   email: string;
+  emailVerified?: boolean;
   teamId?: string;
   teamIds?: string[];
 }

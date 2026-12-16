@@ -3,7 +3,14 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
-import { DeploymentMode, SignupMode, getDeploymentMode, getSignupMode } from '../config/runtime';
+import {
+  DeploymentMode,
+  SignupMode,
+  getDeploymentMode,
+  getSignupMode,
+  isEmailVerificationRequired,
+  getTurnstileConfig,
+} from '../config/runtime';
 import { OidcProviderInfo, getOidcPublicProviders } from './oidc.service';
 
 export class SignupDisabledError extends Error {
@@ -20,6 +27,8 @@ export interface PublicAuthConfig {
   signupAllowed: boolean;
   needsInitialSetup: boolean;
   ssoProviders: OidcProviderInfo[];
+  emailVerificationRequired: boolean;
+  turnstileSiteKey: string | null;
 }
 
 const DEV_FALLBACK_JWT_SECRET = 'super_secret_costwatcher_key_do_not_use_in_prod';
@@ -44,6 +53,7 @@ export interface AuthUser {
   role: string;
   name: string;
   email: string;
+  emailVerified?: boolean;
   teamId?: string;
   teamIds?: string[];
 }
@@ -69,12 +79,16 @@ export class AuthService {
     const signupAllowed =
       signupMode === 'open' || (signupMode === 'first_org_only' && needsInitialSetup);
 
+    const turnstile = getTurnstileConfig();
+
     return {
       deploymentMode,
       signupMode,
       signupAllowed,
       needsInitialSetup,
       ssoProviders: getOidcPublicProviders(),
+      emailVerificationRequired: isEmailVerificationRequired(),
+      turnstileSiteKey: turnstile.enabled ? turnstile.siteKey : null,
     };
   }
 
@@ -97,7 +111,7 @@ export class AuthService {
 
   static async getUserProfile(userId: string): Promise<AuthUser | null> {
     const userRes = await db.query(
-      `SELECT u.id, u.org_id, u.email, u.role, u.name,
+      `SELECT u.id, u.org_id, u.email, u.role, u.name, u.email_verified_at,
               COALESCE(array_agg(tm.team_id) FILTER (WHERE tm.team_id IS NOT NULL), '{}') as team_ids
        FROM users u
        LEFT JOIN team_members tm ON u.id = tm.user_id
@@ -116,6 +130,7 @@ export class AuthService {
       role: row.role,
       name: row.name,
       email: row.email,
+      emailVerified: Boolean(row.email_verified_at),
       teamId: teamIds[0] || undefined,
       teamIds,
     };
@@ -123,7 +138,7 @@ export class AuthService {
 
   static async login(email: string, password: string): Promise<AuthSession> {
     const userRes = await db.query(
-      `SELECT u.id, u.org_id, u.email, u.password_hash, u.role, u.name,
+      `SELECT u.id, u.org_id, u.email, u.password_hash, u.role, u.name, u.email_verified_at,
               COALESCE(array_agg(tm.team_id) FILTER (WHERE tm.team_id IS NOT NULL), '{}') as team_ids
        FROM users u
        LEFT JOIN team_members tm ON u.id = tm.user_id
@@ -150,6 +165,7 @@ export class AuthService {
       role: user.role,
       name: user.name,
       email: user.email,
+      emailVerified: Boolean(user.email_verified_at),
       teamId: teamIds[0] || undefined,
       teamIds,
     };
@@ -198,10 +214,11 @@ export class AuthService {
 
       const passwordHash = await bcrypt.hash(password, 10);
 
+      const requireVerification = isEmailVerificationRequired();
       const userRes = await client.query(
-        `INSERT INTO users (org_id, email, password_hash, role, name)
-         VALUES ($1, $2, $3, 'org_owner', $4) RETURNING id, role, name, email`,
-        [orgId, email.trim().toLowerCase(), passwordHash, name.trim()]
+        `INSERT INTO users (org_id, email, password_hash, role, name, email_verified_at)
+         VALUES ($1, $2, $3, 'org_owner', $4, $5) RETURNING id, role, name, email, email_verified_at`,
+        [orgId, email.trim().toLowerCase(), passwordHash, name.trim(), requireVerification ? null : new Date()]
       );
       const user = userRes.rows[0];
 
@@ -225,7 +242,23 @@ export class AuthService {
         [user.id, hashToken(rawRefreshToken), refreshExpiresAt]
       );
 
+      let verificationToken: string | null = null;
+      if (requireVerification) {
+        verificationToken = crypto.randomBytes(32).toString('hex');
+        const verifyExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        await client.query(
+          `INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+          [user.id, hashToken(verificationToken), verifyExpiresAt]
+        );
+      }
+
       await client.query('COMMIT');
+
+      if (verificationToken) {
+        this.deliverVerificationEmail(user.email, user.name, verificationToken).catch((err) =>
+          console.error('[AuthService] Failed to send verification email:', err)
+        );
+      }
 
       const authUser: AuthUser = {
         id: user.id,
@@ -233,6 +266,7 @@ export class AuthService {
         role: user.role,
         name: user.name,
         email: user.email,
+        emailVerified: Boolean(user.email_verified_at),
         teamId: defaultTeamId,
         teamIds: [defaultTeamId],
       };
@@ -424,6 +458,90 @@ export class AuthService {
       );
 
       await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  private static async deliverVerificationEmail(email: string, name: string, rawToken: string): Promise<void> {
+    const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const verifyLink = `${baseUrl}/?verify_email=${rawToken}`;
+
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT) || 587,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      });
+      await transporter.sendMail({
+        from: process.env.ALERT_FROM_EMAIL || 'alerts@costwatcher.local',
+        to: email,
+        subject: '[CostWatcher] Verify your email address',
+        text: `Hi ${name},\n\nClick the link below to verify your email address (valid for 24 hours):\n${verifyLink}\n\nIf you did not create a CostWatcher account, you can ignore this email.`,
+      });
+    } else if (process.env.NODE_ENV !== 'production') {
+      console.log(`[AuthService] Email verification link for ${email}: ${verifyLink}`);
+    }
+  }
+
+  static async resendVerificationEmail(userId: string): Promise<void> {
+    const userRes = await db.query(
+      'SELECT id, name, email, email_verified_at FROM users WHERE id = $1',
+      [userId]
+    );
+    if (userRes.rows.length === 0) {
+      throw new Error('User not found');
+    }
+    const user = userRes.rows[0];
+    if (user.email_verified_at) {
+      return; // Already verified
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await db.query(
+      `INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3)`,
+      [user.id, hashToken(rawToken), expiresAt]
+    );
+
+    await this.deliverVerificationEmail(user.email, user.name, rawToken);
+  }
+
+  static async verifyEmail(rawToken: string): Promise<string> {
+    const tokenHash = hashToken(rawToken);
+    const client = await db.getClient();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(
+        `SELECT id, user_id, expires_at, used_at
+         FROM email_verification_tokens
+         WHERE token_hash = $1
+         FOR UPDATE`,
+        [tokenHash]
+      );
+
+      if (res.rows.length === 0) {
+        await client.query('ROLLBACK');
+        throw new Error('Invalid or expired verification token');
+      }
+
+      const record = res.rows[0];
+      if (record.used_at || new Date() > new Date(record.expires_at)) {
+        await client.query('ROLLBACK');
+        throw new Error('Invalid or expired verification token');
+      }
+
+      await client.query(
+        'UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1',
+        [record.user_id]
+      );
+      await client.query('UPDATE email_verification_tokens SET used_at = now() WHERE id = $1', [record.id]);
+      await client.query('COMMIT');
+      return record.user_id;
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;

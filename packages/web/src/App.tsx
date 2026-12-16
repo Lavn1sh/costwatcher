@@ -136,7 +136,7 @@ function formatAlertDetails(alert: any): string {
 // --- DASHBOARD LAYOUT ---
 
 function DashboardApp() {
-  const { user, token, logout, isLoading } = useAuth();
+  const { user, token, logout, refreshSession, isLoading } = useAuth();
   const toast = useToast();
   const [activeNav, setActiveNavState] = useState(() => navFromPath(window.location.pathname));
   const [timeRange, setTimeRange] = useState('This Month');
@@ -214,6 +214,61 @@ function DashboardApp() {
   const [usageLoading, setUsageLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [onboarding, setOnboarding] = useState<{
+    hasProviderKey: boolean;
+    hasApiKey: boolean;
+    hasFirstRequest: boolean;
+    hasBudgetOrChannel: boolean;
+    completedCount: number;
+    totalSteps: number;
+  } | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
+  // Handle ?verify_email=<token> link automatically
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const verifyToken = params.get('verify_email');
+    if (!verifyToken) return;
+
+    params.delete('verify_email');
+    const cleanUrl = params.toString() ? `${window.location.pathname}?${params.toString()}` : window.location.pathname;
+    window.history.replaceState({}, document.title, cleanUrl);
+
+    fetch('/api/v1/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: verifyToken }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (ok) {
+          toast.success(d.data?.message || 'Email verified successfully');
+          refreshSession();
+        } else {
+          toast.error(d.error || 'Email verification link is invalid or expired');
+        }
+      })
+      .catch(() => toast.error('Failed to verify email'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load 3-step onboarding checklist status for new organizations
+  useEffect(() => {
+    if (!token || !user?.orgId) return;
+    const dismissed = localStorage.getItem(`cw_onboarding_dismissed_${user.orgId}`) === '1';
+    setOnboardingDismissed(dismissed);
+    if (dismissed) return;
+
+    fetch('/api/v1/org/onboarding-status', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (res?.data) setOnboarding(res.data);
+      })
+      .catch(() => {});
+  }, [token, user?.orgId, activeNav]);
 
   // Fetch teams list & connected notification channels
   useEffect(() => {
@@ -526,6 +581,27 @@ function DashboardApp() {
     }
   };
 
+  const handleResendVerification = async () => {
+    if (!token) return;
+    setResendingVerification(true);
+    try {
+      const res = await fetch('/api/v1/auth/resend-verification', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to resend verification email');
+        return;
+      }
+      toast.success(data.data?.message || 'Verification email sent');
+    } catch {
+      toast.error('Failed to resend verification email');
+    } finally {
+      setResendingVerification(false);
+    }
+  };
+
   const showTopExport = activeNav === 'Dashboard' || activeNav === 'Alerts';
 
   return (
@@ -816,9 +892,108 @@ function DashboardApp() {
                 )}
               </VStack>
 
+              {/* Email Verification Banner (when REQUIRE_EMAIL_VERIFICATION is active) */}
+              {user.emailVerified === false && (
+                <div className="cw-alert cw-alert--error" role="status">
+                  <HStack hAlign="between" vAlign="center" gap={3} style={{ flexWrap: 'wrap' }}>
+                    <Text type="body" style={{ color: 'var(--cw-red-text)' }}>
+                      Please verify your email address ({user.email}) to unlock proxy API key creation and outbound alert delivery.
+                    </Text>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label="Resend Verification Email"
+                      isLoading={resendingVerification}
+                      onClick={handleResendVerification}
+                    />
+                  </HStack>
+                </div>
+              )}
+
               {/* Dynamic Content based on Nav */}
               {activeNav === 'Dashboard' && (
                 <VStack gap={6}>
+                  {/* Dismissible 3-Step Guided Onboarding Checklist */}
+                  {onboarding && !onboardingDismissed && onboarding.completedCount < onboarding.totalSteps && (
+                    <Card padding={5}>
+                      <VStack gap={4}>
+                        <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 10 }}>
+                          <HStack gap={2} vAlign="center">
+                            <Heading level={4}>Getting Started</Heading>
+                            <span className="cw-badge cw-badge--info">
+                              {onboarding.completedCount} / {onboarding.totalSteps} complete
+                            </span>
+                          </HStack>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            label="Dismiss"
+                            onClick={() => {
+                              localStorage.setItem(`cw_onboarding_dismissed_${user.orgId}`, '1');
+                              setOnboardingDismissed(true);
+                            }}
+                          />
+                        </HStack>
+                        <div className="cw-kpi-grid">
+                          <div className="cw-list-item">
+                            <VStack gap={2}>
+                              <HStack hAlign="between" vAlign="center">
+                                <Text type="body" weight="semibold">1. Connect Provider Key</Text>
+                                <span className={`cw-badge ${onboarding.hasProviderKey ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                                  {onboarding.hasProviderKey ? 'Done' : 'Pending'}
+                                </span>
+                              </HStack>
+                              <Text type="supporting" color="secondary">
+                                Add an OpenAI, Anthropic, Gemini, or custom API key under Settings.
+                              </Text>
+                              {!onboarding.hasProviderKey && (user.role === 'org_owner' || user.role === 'org_admin') && (
+                                <div>
+                                  <Button variant="secondary" size="sm" label="Open Settings" onClick={() => setActiveNav('Settings')} />
+                                </div>
+                              )}
+                            </VStack>
+                          </div>
+                          <div className="cw-list-item">
+                            <VStack gap={2}>
+                              <HStack hAlign="between" vAlign="center">
+                                <Text type="body" weight="semibold">2. Send First Proxy Call</Text>
+                                <span className={`cw-badge ${onboarding.hasApiKey && onboarding.hasFirstRequest ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                                  {onboarding.hasApiKey && onboarding.hasFirstRequest ? 'Done' : 'Pending'}
+                                </span>
+                              </HStack>
+                              <Text type="supporting" color="secondary">
+                                Generate a team key and route a request through /proxy/&lt;provider&gt;.
+                              </Text>
+                              {!(onboarding.hasApiKey && onboarding.hasFirstRequest) && (
+                                <div>
+                                  <Button variant="secondary" size="sm" label="Open Teams & Quickstart" onClick={() => setActiveNav('Teams')} />
+                                </div>
+                              )}
+                            </VStack>
+                          </div>
+                          <div className="cw-list-item">
+                            <VStack gap={2}>
+                              <HStack hAlign="between" vAlign="center">
+                                <Text type="body" weight="semibold">3. Add Guardrails</Text>
+                                <span className={`cw-badge ${onboarding.hasBudgetOrChannel ? 'cw-badge--success' : 'cw-badge--neutral'}`}>
+                                  {onboarding.hasBudgetOrChannel ? 'Done' : 'Pending'}
+                                </span>
+                              </HStack>
+                              <Text type="supporting" color="secondary">
+                                Set a monthly team budget or connect Slack/Discord/Webhook alerts.
+                              </Text>
+                              {!onboarding.hasBudgetOrChannel && (
+                                <div>
+                                  <Button variant="secondary" size="sm" label="Configure Alerts" onClick={() => setActiveNav('Policies')} />
+                                </div>
+                              )}
+                            </VStack>
+                          </div>
+                        </div>
+                      </VStack>
+                    </Card>
+                  )}
+
                   {dashboardError && (
                     <ErrorBanner
                       message={dashboardError}

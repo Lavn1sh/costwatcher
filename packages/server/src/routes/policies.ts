@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { db } from '../db/client';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, requireVerifiedEmail } from '../middleware/auth';
 import { NotificationService } from '../services/notification.service';
 
 export const policiesRouter = Router();
@@ -31,7 +31,7 @@ policiesRouter.get('/channels', async (req, res) => {
   }
 });
 
-policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_lead']), requireVerifiedEmail, async (req, res) => {
   try {
     const { name, type, config, team_id } = req.body;
     if (!name || !type || !config) {
@@ -73,7 +73,7 @@ policiesRouter.post('/channels', requireRole(['org_owner', 'org_admin', 'team_le
   }
 });
 
-policiesRouter.post('/channels/:id/test', requireRole(['org_owner', 'org_admin', 'team_lead']), async (req, res) => {
+policiesRouter.post('/channels/:id/test', requireRole(['org_owner', 'org_admin', 'team_lead']), requireVerifiedEmail, async (req, res) => {
   try {
     let query = `SELECT id, name, type, config, team_id, is_active, signing_secret
                  FROM notification_channels

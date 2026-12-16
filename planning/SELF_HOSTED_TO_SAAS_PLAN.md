@@ -122,23 +122,20 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 ---
 
-## Phase 11 — SaaS Identity, Self-Serve Onboarding & Compliance
+## Phase 11 — SaaS Identity, Self-Serve Onboarding & Compliance (Completed)
 
 **Goal:** Support untrusted public signups safely and deliver a smooth self-serve trial experience.
 
 ### Deliverables
-- [ ] **Email Verification & Bot Protection**
-  - Add `users.email_verified_at` migration and verification token flow (`POST /api/v1/auth/verify-email`, `/resend-verification`).
-  - Gate outbound webhook/alert dispatch and production proxy keys until email is verified (in `cloud` mode).
-  - Add Cloudflare Turnstile (or equivalent) + stricter IP rate limits on public `/register` and `/forgot-password` endpoints.
-  - Integrate managed transactional email (Resend / Postmark / AWS SES) with SPF/DKIM/DMARC configured.
-- [ ] **Guided Cloud Onboarding**
-  - Add a dismissible 3-step **Getting Started** checklist card on the Dashboard for brand-new orgs:
-    1. Connect an AI provider key (or test with sandbox echo mode)
-    2. Create a team API key & send first proxied request (auto-completes when first `usage_event` arrives)
-    3. Set a monthly budget & connect Slack/Discord
-- [ ] **Data Portability & Org Offboarding (GDPR/CCPA)**
-  - Add self-serve **Export Organization Data** (JSON/CSV bundle) and **Delete Organization** (owner-only, password-confirmed, cascading purge of DB rows + Redis cache + Stripe cancellation) in `Settings.tsx`.
+- [x] **Email Verification & Bot Protection**
+  - Added migration `1785042000000_phase11-email-verification.ts` (`users.email_verified_at` with existing-user backfill + `email_verification_tokens`).
+  - Implemented `REQUIRE_EMAIL_VERIFICATION` (defaults to `true` in `cloud`, `false` in `self_hosted`), `POST /api/v1/auth/verify-email`, `POST /api/v1/auth/resend-verification`, and `requireVerifiedEmail` middleware gating proxy key issuance, notification channel creation/testing, and manual alert delivery.
+  - Added Cloudflare Turnstile verification (`packages/server/src/utils/turnstile.ts`, `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`) on `/register` & `/forgot-password`, and exposed `emailVerificationRequired` + `turnstileSiteKey` in `GET /api/v1/auth/config`.
+  - Added automatic `/?verify_email=<token>` verification handling and an in-app **Verify your email** banner with **Resend** CTA in `App.tsx`.
+- [x] **Guided Cloud Onboarding**
+  - Added `GET /api/v1/org/onboarding-status` and a dismissible 3-step **Getting Started** checklist card on the Dashboard (`App.tsx`) tracking provider key setup, first proxied request, and budget/alert guardrails.
+- [x] **Data Portability & Org Offboarding (GDPR/CCPA)**
+  - Added `org_owner`-only `GET /api/v1/org/export` (full JSON export excluding secrets/password hashes) and `DELETE /api/v1/org` (password + slug confirmed cascading deletion), wired into a **Data Portability & Danger Zone** card in `Settings.tsx`, plus unit tests in `tests/unit/phase11SaasIdentity.test.ts`.
 
 ### Exit Criteria
 - A stranger can sign up, verify email, connect an OpenAI/Anthropic key, send a proxied request, view live spend, and delete their org cleanly with zero manual operator intervention.

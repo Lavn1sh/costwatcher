@@ -114,6 +114,8 @@ describe('Phase 7 — Runtime Config & Security Baseline', () => {
       signupAllowed: true,
       needsInitialSetup: true,
       ssoProviders: [],
+      emailVerificationRequired: false,
+      turnstileSiteKey: null,
     });
 
     vi.spyOn(db, 'query').mockResolvedValueOnce({ rows: [{ cnt: 1 }] } as any);
@@ -124,6 +126,8 @@ describe('Phase 7 — Runtime Config & Security Baseline', () => {
       signupAllowed: false,
       needsInitialSetup: false,
       ssoProviders: [],
+      emailVerificationRequired: false,
+      turnstileSiteKey: null,
     });
   });
 

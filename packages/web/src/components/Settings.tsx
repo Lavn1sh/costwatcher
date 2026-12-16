@@ -11,9 +11,10 @@ import { Icon } from '@astryxdesign/core/Icon';
 import { LinkIcon } from '@heroicons/react/24/outline';
 
 export function Settings() {
-  const { token, user } = useAuth();
+  const { token, user, logout } = useAuth();
   const toast = useToast();
   const isOrgAdmin = user?.role === 'org_admin' || user?.role === 'org_owner';
+  const isOrgOwner = user?.role === 'org_owner';
   const [org, setOrg] = useState<any>(null);
   const [providers, setProviders] = useState<any[]>([]);
   const [loading, setLoading] = useState(isOrgAdmin);
@@ -33,6 +34,13 @@ export function Settings() {
   const [systemStatus, setSystemStatus] = useState<any>(null);
   const [systemLoading, setSystemLoading] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+
+  // Org Export & Deletion (GDPR / Self-Serve Offboarding)
+  const [exportingOrg, setExportingOrg] = useState(false);
+  const [showDeleteOrg, setShowDeleteOrg] = useState(false);
+  const [deleteOrgSlug, setDeleteOrgSlug] = useState('');
+  const [deleteOrgPassword, setDeleteOrgPassword] = useState('');
+  const [deletingOrg, setDeletingOrg] = useState(false);
 
   // Password change state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -276,6 +284,58 @@ export function Settings() {
       toast.error('Failed to connect provider');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleExportOrg = async () => {
+    setExportingOrg(true);
+    try {
+      const res = await fetch('/api/v1/org/export', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error || 'Failed to export organization data');
+        return;
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `costwatcher-export-${org?.slug || 'org'}-${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success('Organization data exported');
+    } catch {
+      toast.error('Failed to export organization data');
+    } finally {
+      setExportingOrg(false);
+    }
+  };
+
+  const handleDeleteOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeletingOrg(true);
+    try {
+      const res = await fetch('/api/v1/org', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        credentials: 'include',
+        body: JSON.stringify({ password: deleteOrgPassword, confirmSlug: deleteOrgSlug }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to delete organization');
+        return;
+      }
+      toast.success('Organization permanently deleted');
+      await logout();
+    } catch {
+      toast.error('Failed to delete organization');
+    } finally {
+      setDeletingOrg(false);
     }
   };
 
@@ -538,6 +598,92 @@ export function Settings() {
               </form>
             </VStack>
           </Card>
+
+          {isOrgOwner && org && (
+            <Card padding={6}>
+              <VStack gap={4}>
+                <VStack gap={1}>
+                  <Heading level={4}>Data Portability &amp; Danger Zone</Heading>
+                  <Text type="supporting" color="secondary">
+                    Download a full JSON archive of your organization metadata and cost rollups, or permanently delete this organization and all associated data.
+                  </Text>
+                </VStack>
+
+                <div className="cw-list-item">
+                  <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+                    <VStack gap={0}>
+                      <Text type="body" weight="semibold">Export Organization Data</Text>
+                      <Text type="supporting" color="secondary">
+                        Includes teams, users, projects, key prefixes, budgets, alerts, rollups, and audit logs (excludes secrets).
+                      </Text>
+                    </VStack>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label="Download JSON Export"
+                      isLoading={exportingOrg}
+                      onClick={handleExportOrg}
+                    />
+                  </HStack>
+                </div>
+
+                <div className="cw-list-item" style={{ borderColor: 'var(--cw-red-border)' }}>
+                  <VStack gap={3}>
+                    <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+                      <VStack gap={0}>
+                        <Text type="body" weight="semibold" style={{ color: 'var(--cw-red-text)' }}>
+                          Delete Organization
+                        </Text>
+                        <Text type="supporting" color="secondary">
+                          Permanently removes {org.name}, all teams, API keys, encrypted provider keys, budgets, and usage history.
+                        </Text>
+                      </VStack>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        label={showDeleteOrg ? 'Cancel' : 'Delete Organization'}
+                        onClick={() => {
+                          setShowDeleteOrg((v) => !v);
+                          setDeleteOrgSlug('');
+                          setDeleteOrgPassword('');
+                        }}
+                      />
+                    </HStack>
+
+                    {showDeleteOrg && (
+                      <form onSubmit={handleDeleteOrg}>
+                        <VStack gap={3} style={{ maxWidth: 460 }}>
+                          <TextInput
+                            label={`Type "${org.slug}" to confirm`}
+                            value={deleteOrgSlug}
+                            onChange={setDeleteOrgSlug}
+                            placeholder={org.slug}
+                            isRequired
+                          />
+                          <TextInput
+                            label="Your Account Password"
+                            type="password"
+                            value={deleteOrgPassword}
+                            onChange={setDeleteOrgPassword}
+                            isRequired
+                          />
+                          <div>
+                            <Button
+                              type="submit"
+                              variant="destructive"
+                              label="Permanently Delete Organization"
+                              isLoading={deletingOrg}
+                              isDisabled={deleteOrgSlug.trim() !== org.slug || !deleteOrgPassword}
+                            />
+                          </div>
+                        </VStack>
+                      </form>
+                    )}
+                  </VStack>
+                </div>
+              </VStack>
+            </Card>
+          )}
         </>
       )}
 

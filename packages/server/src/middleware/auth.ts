@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { AuthService, AuthUser } from '../services/auth.service';
+import { isEmailVerificationRequired } from '../config/runtime';
 
 declare global {
   namespace Express {
@@ -39,4 +40,23 @@ export const requireRole = (roles: string[]) => {
 
     next();
   };
+};
+
+/**
+ * Blocks sensitive outbound/key actions when `REQUIRE_EMAIL_VERIFICATION` is active
+ * (default in `cloud` mode) and the user has not verified their email address.
+ */
+export const requireVerifiedEmail = (req: Request, res: Response, next: NextFunction) => {
+  if (!isEmailVerificationRequired()) {
+    return next();
+  }
+  if (!req.user) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (req.user.emailVerified === false) {
+    return res.status(403).json({
+      error: 'Please verify your email address before performing this action.',
+    });
+  }
+  next();
 };
