@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { AuditService } from '../services/audit.service';
 import { KeyResolver } from '../proxy/keyResolver';
 import { ProxyConfigCache } from '../proxy/proxyCache';
+import { BillingService } from '../billing/billingService';
 
 export const teamsRouter = Router();
 
@@ -63,6 +64,13 @@ teamsRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res) 
   try {
     const { name, slug } = req.body;
     if (!name || !slug) return res.status(400).json({ error: 'Missing name or slug' });
+
+    const quota = await BillingService.checkTeamCreationQuota(req.user!.orgId);
+    if (!quota.allowed) {
+      return res.status(402).json({
+        error: `Team limit reached for your ${quota.planTier} plan (${quota.current}/${quota.limit}). Upgrade your plan under Settings → Billing to add more teams.`,
+      });
+    }
     
     const result = await db.query(
       'INSERT INTO teams (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id, name, slug',

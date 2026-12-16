@@ -10,6 +10,7 @@ import {
   getSignupMode,
   isEmailVerificationRequired,
   getTurnstileConfig,
+  isSuperAdminEmail,
 } from '../config/runtime';
 import { OidcProviderInfo, getOidcPublicProviders } from './oidc.service';
 
@@ -54,6 +55,7 @@ export interface AuthUser {
   name: string;
   email: string;
   emailVerified?: boolean;
+  isSuperAdmin?: boolean;
   teamId?: string;
   teamIds?: string[];
 }
@@ -131,6 +133,7 @@ export class AuthService {
       name: row.name,
       email: row.email,
       emailVerified: Boolean(row.email_verified_at),
+      isSuperAdmin: isSuperAdminEmail(row.email),
       teamId: teamIds[0] || undefined,
       teamIds,
     };
@@ -166,6 +169,7 @@ export class AuthService {
       name: user.name,
       email: user.email,
       emailVerified: Boolean(user.email_verified_at),
+      isSuperAdmin: isSuperAdminEmail(user.email),
       teamId: teamIds[0] || undefined,
       teamIds,
     };
@@ -267,6 +271,7 @@ export class AuthService {
         name: user.name,
         email: user.email,
         emailVerified: Boolean(user.email_verified_at),
+        isSuperAdmin: isSuperAdminEmail(user.email),
         teamId: defaultTeamId,
         teamIds: [defaultTeamId],
       };

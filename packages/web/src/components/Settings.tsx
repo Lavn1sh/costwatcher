@@ -15,6 +15,7 @@ export function Settings() {
   const toast = useToast();
   const isOrgAdmin = user?.role === 'org_admin' || user?.role === 'org_owner';
   const isOrgOwner = user?.role === 'org_owner';
+  const isSuperAdmin = Boolean(user?.isSuperAdmin);
   const [org, setOrg] = useState<any>(null);
   const [providers, setProviders] = useState<any[]>([]);
   const [loading, setLoading] = useState(isOrgAdmin);
@@ -26,7 +27,7 @@ export function Settings() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'system' | 'security'>(
+  const [activeTab, setActiveTab] = useState<'general' | 'pricing' | 'audit' | 'system' | 'billing' | 'platform' | 'security'>(
     isOrgAdmin ? 'general' : 'security'
   );
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -34,6 +35,16 @@ export function Settings() {
   const [systemStatus, setSystemStatus] = useState<any>(null);
   const [systemLoading, setSystemLoading] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
+
+  // Billing state (cloud mode only)
+  const [billingStatus, setBillingStatus] = useState<any>(null);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [launchingBillingAction, setLaunchingBillingAction] = useState<string | null>(null);
+
+  // Platform Super-Admin state
+  const [platformOverview, setPlatformOverview] = useState<any>(null);
+  const [platformLoading, setPlatformLoading] = useState(false);
+  const [updatingOrgPlanId, setUpdatingOrgPlanId] = useState<string | null>(null);
 
   // Org Export & Deletion (GDPR / Self-Serve Offboarding)
   const [exportingOrg, setExportingOrg] = useState(false);
@@ -99,6 +110,95 @@ export function Settings() {
     }
   }, [token, toast]);
 
+  const fetchBillingStatus = useCallback(async () => {
+    setBillingLoading(true);
+    try {
+      const res = await fetch('/api/v1/billing/status', { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.data) setBillingStatus(data.data);
+    } catch {
+      // Non-fatal
+    } finally {
+      setBillingLoading(false);
+    }
+  }, [token]);
+
+  const fetchPlatformOverview = useCallback(async () => {
+    setPlatformLoading(true);
+    try {
+      const res = await fetch('/api/v1/admin/overview', { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.data) setPlatformOverview(data.data);
+    } catch {
+      toast.error('Failed to load platform overview');
+    } finally {
+      setPlatformLoading(false);
+    }
+  }, [token, toast]);
+
+  const handleCheckout = async (planTier: 'pro' | 'enterprise') => {
+    setLaunchingBillingAction(planTier);
+    try {
+      const res = await fetch('/api/v1/billing/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ planTier }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.data?.url) {
+        toast.error(data.error || 'Failed to launch Stripe Checkout');
+        return;
+      }
+      window.location.href = data.data.url;
+    } catch {
+      toast.error('Failed to launch Stripe Checkout');
+    } finally {
+      setLaunchingBillingAction(null);
+    }
+  };
+
+  const handleBillingPortal = async () => {
+    setLaunchingBillingAction('portal');
+    try {
+      const res = await fetch('/api/v1/billing/portal', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.data?.url) {
+        toast.error(data.error || 'Failed to open Stripe billing portal');
+        return;
+      }
+      window.location.href = data.data.url;
+    } catch {
+      toast.error('Failed to open Stripe billing portal');
+    } finally {
+      setLaunchingBillingAction(null);
+    }
+  };
+
+  const handleOverrideOrgPlan = async (orgId: string, planTier: 'free' | 'pro' | 'enterprise') => {
+    setUpdatingOrgPlanId(orgId);
+    try {
+      const res = await fetch(`/api/v1/admin/orgs/${orgId}/plan`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ planTier, status: 'active' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to update organization plan');
+        return;
+      }
+      toast.success(`Updated plan to ${planTier}`);
+      fetchPlatformOverview();
+    } catch {
+      toast.error('Failed to update organization plan');
+    } finally {
+      setUpdatingOrgPlanId(null);
+    }
+  };
+
   const handleTestSmtp = async () => {
     setTestingSmtp(true);
     try {
@@ -142,16 +242,19 @@ export function Settings() {
   useEffect(() => {
     if (isOrgAdmin) {
       fetchData();
+      fetchBillingStatus();
     } else {
       setLoading(false);
     }
-  }, [fetchData, isOrgAdmin]);
+  }, [fetchData, fetchBillingStatus, isOrgAdmin]);
 
   useEffect(() => {
     if (activeTab === 'audit' && isOrgAdmin) fetchAuditLogs();
     if (activeTab === 'pricing' && isOrgAdmin) fetchPricingRules();
     if (activeTab === 'system' && isOrgAdmin) fetchSystemStatus();
-  }, [activeTab, isOrgAdmin, fetchAuditLogs, fetchPricingRules, fetchSystemStatus]);
+    if (activeTab === 'billing' && isOrgAdmin) fetchBillingStatus();
+    if (activeTab === 'platform' && isSuperAdmin) fetchPlatformOverview();
+  }, [activeTab, isOrgAdmin, isSuperAdmin, fetchAuditLogs, fetchPricingRules, fetchSystemStatus, fetchBillingStatus, fetchPlatformOverview]);
 
   const createPricingRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -411,7 +514,23 @@ export function Settings() {
               label="System"
               onClick={() => setActiveTab('system')}
             />
+            {billingStatus?.billingEnabled && (
+              <Button
+                size="sm"
+                variant={activeTab === 'billing' ? 'primary' : 'ghost'}
+                label="Billing & Plan"
+                onClick={() => setActiveTab('billing')}
+              />
+            )}
           </>
+        )}
+        {isSuperAdmin && (
+          <Button
+            size="sm"
+            variant={activeTab === 'platform' ? 'primary' : 'ghost'}
+            label="Platform Admin"
+            onClick={() => setActiveTab('platform')}
+          />
         )}
         <Button
           size="sm"
@@ -984,6 +1103,244 @@ export function Settings() {
                         onClick={handleTestSmtp}
                       />
                     </HStack>
+                  </div>
+                </>
+              ) : null}
+            </VStack>
+          </Card>
+        </VStack>
+      )}
+
+      {isOrgAdmin && activeTab === 'billing' && billingStatus?.billingEnabled && (
+        <VStack gap={5}>
+          {billingStatus.status === 'past_due' && (
+            <div className="cw-alert cw-alert--error" role="alert">
+              Your latest invoice failed. Please update your payment method in the Stripe Billing Portal
+              {billingStatus.gracePeriodEndsAt
+                ? ` before ${new Date(billingStatus.gracePeriodEndsAt).toLocaleDateString()} to avoid service limits.`
+                : '.'}
+            </div>
+          )}
+
+          <Card padding={6}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 12 }}>
+                <VStack gap={1}>
+                  <HStack gap={2} vAlign="center">
+                    <Heading level={4}>Current Subscription</Heading>
+                    <span className="cw-badge cw-badge--info" style={{ textTransform: 'uppercase' }}>
+                      {billingStatus.planTier}
+                    </span>
+                    <span className={`cw-badge ${billingStatus.status === 'active' || billingStatus.status === 'trialing' ? 'cw-badge--success' : 'cw-badge--danger'}`}>
+                      {billingStatus.status}
+                    </span>
+                  </HStack>
+                  {billingStatus.currentPeriodEnd && (
+                    <Text type="supporting" color="secondary">
+                      Current period ends {new Date(billingStatus.currentPeriodEnd).toLocaleDateString()}.
+                    </Text>
+                  )}
+                </VStack>
+                {billingStatus.hasStripeCustomer && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="Manage Subscription"
+                    isLoading={launchingBillingAction === 'portal'}
+                    onClick={handleBillingPortal}
+                  />
+                )}
+              </HStack>
+
+              {billingLoading && !billingStatus ? (
+                <SkeletonRows rows={2} height={44} />
+              ) : (
+                <div className="cw-kpi-grid">
+                  <div className="cw-list-item">
+                    <VStack gap={2}>
+                      <HStack hAlign="between" vAlign="center">
+                        <Text type="supporting" color="secondary">Monthly Requests</Text>
+                        <Text type="supporting" weight="semibold" hasTabularNumbers>
+                          {Number(billingStatus.usage.monthlyRequests).toLocaleString()} /{' '}
+                          {billingStatus.limits.monthlyRequestLimit
+                            ? Number(billingStatus.limits.monthlyRequestLimit).toLocaleString()
+                            : 'Unlimited'}
+                        </Text>
+                      </HStack>
+                      {billingStatus.limits.monthlyRequestLimit && (
+                        <div className="cw-progress-track">
+                          <div
+                            className="cw-progress-fill"
+                            style={{
+                              width: `${Math.min(100, (billingStatus.usage.monthlyRequests / billingStatus.limits.monthlyRequestLimit) * 100)}%`,
+                              backgroundColor: 'var(--cw-accent)',
+                            }}
+                          />
+                        </div>
+                      )}
+                    </VStack>
+                  </div>
+                  <div className="cw-list-item">
+                    <VStack gap={2}>
+                      <HStack hAlign="between" vAlign="center">
+                        <Text type="supporting" color="secondary">Teams</Text>
+                        <Text type="supporting" weight="semibold" hasTabularNumbers>
+                          {billingStatus.usage.teamCount} / {billingStatus.limits.maxTeams ?? 'Unlimited'}
+                        </Text>
+                      </HStack>
+                      {billingStatus.limits.maxTeams && (
+                        <div className="cw-progress-track">
+                          <div
+                            className="cw-progress-fill"
+                            style={{
+                              width: `${Math.min(100, (billingStatus.usage.teamCount / billingStatus.limits.maxTeams) * 100)}%`,
+                              backgroundColor: 'var(--cw-blue)',
+                            }}
+                          />
+                        </div>
+                      )}
+                    </VStack>
+                  </div>
+                </div>
+              )}
+            </VStack>
+          </Card>
+
+          <div className="cw-kpi-grid">
+            {(['free', 'pro', 'enterprise'] as const).map((tier) => {
+              const plan = billingStatus.plans?.[tier];
+              if (!plan) return null;
+              const isCurrent = billingStatus.planTier === tier;
+              return (
+                <Card key={tier} padding={5}>
+                  <VStack gap={3} height="fill">
+                    <HStack hAlign="between" vAlign="center">
+                      <Heading level={4}>{plan.name}</Heading>
+                      {isCurrent && <span className="cw-badge cw-badge--success">Current</span>}
+                    </HStack>
+                    <Text type="display-2" hasTabularNumbers>
+                      {plan.monthlyPriceUsd === null ? 'Custom' : `$${plan.monthlyPriceUsd}`}
+                      {plan.monthlyPriceUsd !== null && (
+                        <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--cw-text-secondary)' }}>/mo</span>
+                      )}
+                    </Text>
+                    <VStack gap={1} style={{ flexGrow: 1 }}>
+                      {plan.features.map((feat: string) => (
+                        <Text key={feat} type="supporting" color="secondary">
+                          • {feat}
+                        </Text>
+                      ))}
+                    </VStack>
+                    {tier !== 'free' && !isCurrent && billingStatus.stripeConfigured && (
+                      <Button
+                        variant={tier === 'pro' ? 'primary' : 'secondary'}
+                        width="100%"
+                        size="sm"
+                        label={`Upgrade to ${plan.name}`}
+                        isLoading={launchingBillingAction === tier}
+                        onClick={() => handleCheckout(tier)}
+                      />
+                    )}
+                  </VStack>
+                </Card>
+              );
+            })}
+          </div>
+        </VStack>
+      )}
+
+      {isSuperAdmin && activeTab === 'platform' && (
+        <VStack gap={5}>
+          <Card padding={6}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <VStack gap={1}>
+                  <Heading level={4}>Platform Super-Admin Console</Heading>
+                  <Text type="supporting" color="secondary">
+                    Multi-tenant platform metrics, queue health, and manual plan/quota overrides.
+                  </Text>
+                </VStack>
+                <Button variant="secondary" size="sm" label="Refresh" isLoading={platformLoading} onClick={fetchPlatformOverview} />
+              </HStack>
+
+              {platformLoading && !platformOverview ? (
+                <SkeletonRows rows={4} height={46} />
+              ) : platformOverview ? (
+                <>
+                  <div className="cw-kpi-grid">
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Organizations</Text>
+                        <Text type="display-2" hasTabularNumbers>{platformOverview.totals.orgs}</Text>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">Total Users</Text>
+                        <Text type="display-2" hasTabularNumbers>{platformOverview.totals.users}</Text>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">30d Requests</Text>
+                        <Text type="display-2" hasTabularNumbers>{Number(platformOverview.totals.requests30d).toLocaleString()}</Text>
+                      </VStack>
+                    </div>
+                    <div className="cw-list-item">
+                      <VStack gap={1}>
+                        <Text type="supporting" color="secondary">30d Tracked Spend</Text>
+                        <Text type="display-2" hasTabularNumbers>${Number(platformOverview.totals.trackedSpend30d).toFixed(2)}</Text>
+                      </VStack>
+                    </div>
+                  </div>
+
+                  <div className="cw-table-wrap">
+                    <table className="cw-table">
+                      <thead>
+                        <tr>
+                          <th>Organization</th>
+                          <th>Teams / Users</th>
+                          <th>MTD Requests</th>
+                          <th>MTD Spend</th>
+                          <th>Plan Tier</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {platformOverview.organizations.map((o: any) => (
+                          <tr key={o.id}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{o.name}</div>
+                              <div style={{ fontSize: 12, color: 'var(--cw-text-secondary)' }}>{o.slug}</div>
+                            </td>
+                            <td className="cw-num">{o.team_count} / {o.user_count}</td>
+                            <td className="cw-num">{Number(o.monthly_requests).toLocaleString()}</td>
+                            <td className="cw-num" style={{ fontWeight: 600 }}>${Number(o.monthly_spend).toFixed(2)}</td>
+                            <td>
+                              <select
+                                className="cw-select"
+                                aria-label={`Plan tier for ${o.name}`}
+                                style={{ width: 'auto', height: 32, padding: '0 10px' }}
+                                value={o.plan_tier}
+                                disabled={updatingOrgPlanId === o.id}
+                                onChange={(e) =>
+                                  handleOverrideOrgPlan(o.id, e.target.value as 'free' | 'pro' | 'enterprise')
+                                }
+                              >
+                                <option value="free">Free</option>
+                                <option value="pro">Pro</option>
+                                <option value="enterprise">Enterprise</option>
+                              </select>
+                            </td>
+                            <td>
+                              <span className={`cw-badge ${o.subscription_status === 'active' ? 'cw-badge--success' : 'cw-badge--warning'}`}>
+                                {o.subscription_status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </>
               ) : null}

@@ -21,6 +21,8 @@ import { policiesRouter } from './routes/policies';
 import { budgetsRouter } from './routes/budgets';
 import { pricingRouter } from './routes/pricing';
 import { docsRouter } from './routes/docs';
+import { billingRouter, billingWebhookRouter } from './routes/billing';
+import { adminRouter } from './routes/admin';
 import { parseTrustProxy } from './config/runtime';
 import { securityHeaders } from './middleware/security';
 
@@ -172,6 +174,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   // OpenAPI 3.0 documentation
   app.use('/api/docs', docsRouter);
 
+  // Stripe Billing Webhook (mounted BEFORE express.json so raw body bytes remain intact for HMAC verification)
+  app.use('/api/v1/billing/webhook', billingWebhookRouter);
+
   // API Routes
   app.use('/api/v1/auth', apiJsonParser, authLimiter, authRouter);
   app.use('/api/v1/dashboard', apiJsonParser, globalLimiter, dashboardRoutes);
@@ -183,6 +188,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   app.use('/api/v1/policies', apiJsonParser, globalLimiter, policiesRouter);
   app.use('/api/v1/budgets', apiJsonParser, globalLimiter, budgetsRouter);
   app.use('/api/v1/pricing-rules', apiJsonParser, globalLimiter, pricingRouter);
+  app.use('/api/v1/billing', apiJsonParser, globalLimiter, billingRouter);
+  app.use('/api/v1/admin', apiJsonParser, globalLimiter, adminRouter);
 
   // Proxy Routes
   app.use('/proxy', proxyLimiter, proxyJsonParser, proxyRawParser, proxyRouter);

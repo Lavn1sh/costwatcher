@@ -109,6 +109,21 @@ export function getTurnstileConfig(env: NodeJS.ProcessEnv = process.env): {
 }
 
 /**
+ * Checks whether an email is listed in `SUPER_ADMIN_EMAILS` (comma-separated) for platform operator access.
+ */
+export function isSuperAdminEmail(email?: string | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!email) return false;
+  const raw = env.SUPER_ADMIN_EMAILS?.trim();
+  if (!raw) return false;
+  const normalized = email.trim().toLowerCase();
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(normalized);
+}
+
+/**
  * Parses Express `trust proxy` configuration from `TRUST_PROXY`.
  * Defaults to `1` in production (single reverse proxy hop like Nginx/Caddy/Render) and `false` in dev.
  */

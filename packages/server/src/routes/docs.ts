@@ -37,6 +37,12 @@ const openApiSpec = {
     '/api/v1/org/onboarding-status': { get: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: '3-step guided onboarding progress for current organization', responses: { '200': { description: 'Onboarding progress' } } } },
     '/api/v1/org/export': { get: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: 'Download JSON archive of organization metadata and cost rollups (org_owner)', responses: { '200': { description: 'JSON export' } } } },
     '/api/v1/org': { delete: { tags: ['Org'], security: [{ bearerAuth: [] }], summary: 'Permanently delete organization with password + slug confirmation (org_owner)', responses: { '200': { description: 'Deleted' } } } },
+    '/api/v1/billing/status': { get: { tags: ['Billing'], security: [{ bearerAuth: [] }], summary: 'Current organization plan tier, usage vs quotas, and available plans', responses: { '200': { description: 'Billing status' } } } },
+    '/api/v1/billing/checkout': { post: { tags: ['Billing'], security: [{ bearerAuth: [] }], summary: 'Create Stripe Checkout session for Pro/Enterprise upgrade (cloud mode)', responses: { '200': { description: 'Checkout URL' } } } },
+    '/api/v1/billing/portal': { post: { tags: ['Billing'], security: [{ bearerAuth: [] }], summary: 'Create Stripe Customer Portal session (cloud mode)', responses: { '200': { description: 'Portal URL' } } } },
+    '/api/v1/billing/webhook': { post: { tags: ['Billing'], summary: 'Signed Stripe webhook receiver (checkout, subscription lifecycle, failed invoices)', responses: { '200': { description: 'Acknowledged' } } } },
+    '/api/v1/admin/overview': { get: { tags: ['Platform Admin'], security: [{ bearerAuth: [] }], summary: 'Platform-wide tenant metrics and BullMQ queue health (SUPER_ADMIN_EMAILS)', responses: { '200': { description: 'Overview' } } } },
+    '/api/v1/admin/orgs/{orgId}/plan': { patch: { tags: ['Platform Admin'], security: [{ bearerAuth: [] }], summary: 'Manually override tenant plan tier and quotas (SUPER_ADMIN_EMAILS)', responses: { '200': { description: 'Updated subscription' } } } },
     '/proxy/{provider}/{path}': {
       post: {
         tags: ['Proxy'],

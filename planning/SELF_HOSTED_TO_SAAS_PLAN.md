@@ -142,24 +142,21 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 ---
 
-## Phase 12 — Commercial Billing, Plans & Platform Operations
+## Phase 12 — Commercial Billing, Plans & Platform Operations (Completed)
 
 **Goal:** Add subscription monetization and internal operations tooling without polluting the open-source self-hosted experience.
 
 ### Deliverables
-- [ ] **Modular Entitlements & Plan Quotas (`packages/server/src/billing/`)**
-  - Active only when `DEPLOYMENT_MODE=cloud` and `STRIPE_SECRET_KEY` is configured (self-hosted stays 100% unlocked).
-  - Add `subscriptions` table (`org_id`, `stripe_customer_id`, `stripe_subscription_id`, `plan_tier`, `status`, `current_period_end`, `monthly_request_limit`).
-  - Define clean tiers (example structure):
-    - **Free:** Up to 25k proxied requests/mo, 2 teams, 7-day request log retention
-    - **Pro:** Up to 500k requests/mo, unlimited teams/projects, 90-day retention, Slack/Discord/Webhooks, PDF reports
-    - **Enterprise:** Custom volume, 1-year+ retention, SSO/OIDC, audit logs, custom SLA / dedicated proxy
-  - **Graceful overage policy:** Never silently drop a paying customer's live LLM production traffic on minor overages or a single failed invoice — send grace-period warnings and restrict dashboard/new keys first before hard-capping proxy traffic.
-- [ ] **Stripe Checkout, Customer Portal & Webhooks**
-  - `POST /api/v1/billing/checkout`, `POST /api/v1/billing/portal`, `GET /api/v1/billing/status`, and signed `POST /api/v1/billing/webhook` (handling `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`).
-  - Add **Billing & Plan** tab in `Settings.tsx` (rendered only when `deploymentMode === 'cloud'`).
-- [ ] **Platform Super-Admin Console**
-  - Add isolated operator endpoints/view (gated by `SUPER_ADMIN_EMAILS` + MFA) showing total active orgs, monthly proxied volume, BullMQ queue health, webhook failure rates, and manual plan/quota overrides.
+- [x] **Modular Entitlements & Plan Quotas (`packages/server/src/billing/`)**
+  - Active only when `DEPLOYMENT_MODE=cloud` (`self_hosted` remains 100% unlocked with zero billing UI clutter).
+  - Added migration `1785043000000_phase12-billing-subscriptions.ts` (`subscriptions` table with Stripe IDs, plan tier, status, custom overrides, and `grace_period_ends_at`).
+  - Added `PLAN_CATALOG` (`free`, `pro`, `enterprise`) in `packages/server/src/billing/plans.ts`, `BillingService` in `billingService.ts` (including team quota enforcement on `POST /api/v1/teams` in cloud mode and 7-day grace periods on `invoice.payment_failed` so live LLM proxy traffic is never abruptly cut off).
+- [x] **Stripe Checkout, Customer Portal & Webhooks**
+  - Added zero-dependency Stripe REST client + HMAC-SHA256 `verifyStripeWebhookSignature` (`packages/server/src/billing/stripeClient.ts`).
+  - Added `POST /api/v1/billing/webhook` (mounted with `express.raw` before JSON parsing), `GET /api/v1/billing/status`, `POST /api/v1/billing/checkout`, and `POST /api/v1/billing/portal` in `packages/server/src/routes/billing.ts`.
+  - Added **Billing & Plan** tab in `Settings.tsx` (rendered only when `billingEnabled === true`).
+- [x] **Platform Super-Admin Console**
+  - Added `SUPER_ADMIN_EMAILS`-gated `packages/server/src/routes/admin.ts` (`GET /api/v1/admin/overview`, `PATCH /api/v1/admin/orgs/:orgId/plan`) and a **Platform Admin** tab in `Settings.tsx` (visible only when `user.isSuperAdmin === true`), plus unit tests in `tests/unit/phase12BillingAndAdmin.test.ts`.
 
 ### Exit Criteria
 - Orgs can upgrade/downgrade/cancel via Stripe seamlessly, plan limits enforce cleanly without breaking self-hosted installs, and operators can monitor tenant health.

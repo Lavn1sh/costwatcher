@@ -7,6 +7,7 @@ export interface AuthUser {
   name: string;
   email: string;
   emailVerified?: boolean;
+  isSuperAdmin?: boolean;
   teamId?: string;
   teamIds?: string[];
 }
