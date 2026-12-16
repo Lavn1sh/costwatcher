@@ -145,3 +145,9 @@ Completed on 2026-12-14:
   - Added `POST /api/v1/alerts/:id/notify` + **Send to Slack / Channels** button and connected-channels status banner on the Alerts page
 - [x] **Executive PDF Report Redesign (`report.service.ts`, `dashboardRoutes.ts`, `report.test.ts`)**
   - Redesigned PDFKit output with dark-slate header banner, 4 KPI cards, horizontal team budget progress bars, zebra-striped provider & model tables, active alert callouts, and `Page X of Y` footers
+
+---
+
+## Next Phases (Self-Hosted v1.0 → Hosted Multi-Tenant SaaS)
+
+See [SELF_HOSTED_TO_SAAS_PLAN.md](./SELF_HOSTED_TO_SAAS_PLAN.md) for the complete Phases 7–13 roadmap covering dual-mode security/isolation, zero-friction self-hosted packaging (v1.0), and hosted multi-tenant SaaS expansion.
