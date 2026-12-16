@@ -49,10 +49,10 @@ describe('Phase 8 — Self-Hosted Operations & Enterprise Features', () => {
       query: vi.fn().mockImplementation((sql: string, params?: any[]) => {
         if (sql.includes('SELECT id, provider')) {
           return Promise.resolve({
-            rows: [{ id: 'conn-1', provider: 'openai', api_key_encrypted: initialCiphertext }],
+            rows: [{ id: 'conn-1', provider: 'openai', encrypted_key: initialCiphertext }],
           });
         }
-        if (sql.startsWith('UPDATE provider_connections')) {
+        if (sql.startsWith('UPDATE provider_keys')) {
           updatedCiphertext = params?.[0];
           return Promise.resolve({ rowCount: 1 });
         }

@@ -3,7 +3,7 @@ import { db } from '../db/client';
 import { EncryptionService } from '../services/encryption.service';
 
 /**
- * Re-encrypts all `provider_connections.api_key_encrypted` records inside a single transaction.
+ * Re-encrypts all `provider_keys.encrypted_key` records inside a single transaction.
  *
  * Usage:
  *   OLD_ENCRYPTION_KEY=<old> NEW_ENCRYPTION_KEY=<new> npm run key:rotate --workspace=@costwatcher/server
@@ -25,17 +25,17 @@ export async function rotateProviderEncryptionKeys(
   try {
     await client.query('BEGIN');
     const res = await client.query(
-      'SELECT id, provider, api_key_encrypted FROM provider_connections ORDER BY created_at ASC FOR UPDATE'
+      'SELECT id, provider, encrypted_key FROM provider_keys ORDER BY created_at ASC FOR UPDATE'
     );
 
     let rotated = 0;
     for (const row of res.rows) {
-      const plaintext = EncryptionService.decryptWithKey(row.api_key_encrypted, oldKey);
+      const plaintext = EncryptionService.decryptWithKey(row.encrypted_key, oldKey);
       const reEncrypted = EncryptionService.encryptWithKey(plaintext, newKey);
 
       if (!dryRun) {
         await client.query(
-          'UPDATE provider_connections SET api_key_encrypted = $1, updated_at = now() WHERE id = $2',
+          'UPDATE provider_keys SET encrypted_key = $1, updated_at = now() WHERE id = $2',
           [reEncrypted, row.id]
         );
       }

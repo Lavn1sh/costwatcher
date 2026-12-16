@@ -42,7 +42,7 @@ describe('End-to-End Integration Suite (Postgres + Redis + Proxy + BullMQ)', () 
         usage_events,
         api_keys,
         projects,
-        provider_connections,
+        provider_keys,
         team_members,
         teams,
         invitations,
@@ -89,8 +89,12 @@ describe('End-to-End Integration Suite (Postgres + Redis + Proxy + BullMQ)', () 
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => appServer?.close(() => resolve()));
-    await new Promise<void>((resolve) => mockUpstream?.close(() => resolve()));
+    if (appServer?.listening) {
+      await new Promise<void>((resolve) => appServer.close(() => resolve()));
+    }
+    if (mockUpstream?.listening) {
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()));
+    }
     await RealtimeService.close();
     await closeIngestionQueue();
     await db.close();

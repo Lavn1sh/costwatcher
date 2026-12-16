@@ -178,7 +178,7 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
   - `app.costwatcher.dev` — Dashboard & Management API.
   - `proxy.costwatcher.dev` — Dedicated low-latency LLM proxy tier (auto-scaled horizontally, separate failure domain from dashboard).
 - [ ] **Cloud SRE, Security & Encryption Management**
-  - Envelope encryption backed by cloud KMS (AWS KMS / GCP KMS) for `provider_connections` master key management.
+  - Envelope encryption backed by cloud KMS (AWS KMS / GCP KMS) for `provider_keys` master key management.
   - Full observability stack: OpenTelemetry traces, Sentry error tracking, synthetic proxy canary checks every 1 minute, public status page, and automated Point-in-Time Recovery (PITR) Postgres backups with quarterly restore drills.
   - Legal & trust artifacts: Terms of Service, Privacy Policy, Data Processing Agreement (DPA), Security page (documenting AES-256-GCM key encryption, zero prompt-body storage when caching is off, and tenant isolation), and SOC 2 Type I readiness checklist.
 
