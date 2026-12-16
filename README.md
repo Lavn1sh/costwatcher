@@ -187,7 +187,7 @@ Creates an idempotent **Acme Corp** workspace with 8 users across `org_owner`, `
 - `packages/server/` — Express API, multi-provider LLM proxy, BullMQ worker (`worker.ts`), distributed-locked cron jobs, PostgreSQL migrations, OpenAPI 3.0 explorer (`/api/docs`), and ops CLIs (`key:rotate`, `bench:proxy`, `canary`)
 - `packages/web/` — React 19, Vite 8 (code-split), Recharts, Astryx UI (light & dark themes)
 - `packages/sdk/` — Lightweight Node (`@costwatcher/sdk`) and Python SDK helpers
-- `planning/` — Product requirements, architecture, and completed Phases 1–13 roadmap ([SELF_HOSTED_TO_SAAS_PLAN.md](./planning/SELF_HOSTED_TO_SAAS_PLAN.md))
+- `docs/` — Deployment runbooks, SDK/Proxy API reference, Cloud SRE guide, and Trust & Security architecture
 
 ## Security & Contributing
 
