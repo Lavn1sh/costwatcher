@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { AuthService } from '../services/auth.service';
+import { z } from 'zod';
+import { AuthService, SignupDisabledError } from '../services/auth.service';
 import { AuditService } from '../services/audit.service';
 import { requireAuth } from '../middleware/auth';
 
@@ -7,6 +8,32 @@ const router = Router();
 
 export const REFRESH_COOKIE_NAME = 'cw_refresh';
 const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const loginSchema = z.object({
+  email: z.string().trim().email('Valid email is required'),
+  password: z.string().min(1, 'Password is required'),
+});
+
+const registerSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(120),
+  email: z.string().trim().email('Valid email is required').max(255),
+  password: z.string().min(8, 'Password must be at least 8 characters long').max(200),
+  orgName: z.string().trim().min(1, 'Organization name is required').max(120),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'currentPassword is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters long').max(200),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Valid email is required'),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().min(1, 'token is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters long').max(200),
+});
 
 export function parseCookie(req: Request, name: string): string | null {
   const raw = req.headers.cookie;
@@ -41,14 +68,25 @@ export function clearRefreshCookie(res: Response) {
   });
 }
 
+// Public runtime auth capabilities for the login/onboarding UI
+router.get('/config', async (_req, res) => {
+  try {
+    const config = await AuthService.getPublicAuthConfig();
+    res.json({ data: config });
+  } catch (err) {
+    console.error('Auth config error:', err);
+    res.status(500).json({ error: 'Failed to load auth configuration' });
+  }
+});
+
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Email and password are required' });
     }
 
-    const session = await AuthService.login(email, password);
+    const session = await AuthService.login(parsed.data.email, parsed.data.password);
     setRefreshCookie(res, session.refreshToken);
     res.json({ data: { token: session.token, user: session.user } });
   } catch (error: any) {
@@ -59,15 +97,19 @@ router.post('/login', async (req, res) => {
 
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password, orgName } = req.body;
-    if (!name || !email || !password || !orgName) {
-      return res.status(400).json({ error: 'Missing required fields' });
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Missing required fields' });
     }
 
+    const { name, email, password, orgName } = parsed.data;
     const session = await AuthService.register(name, email, password, orgName);
     setRefreshCookie(res, session.refreshToken);
     res.status(201).json({ data: { token: session.token, user: session.user } });
   } catch (error: any) {
+    if (error instanceof SignupDisabledError || error?.statusCode === 403) {
+      return res.status(403).json({ error: error.message });
+    }
     console.error('Registration error:', error);
     res.status(400).json({ error: error.message });
   }
@@ -118,12 +160,12 @@ router.get('/me', requireAuth, async (req, res) => {
 
 router.post('/change-password', requireAuth, async (req, res) => {
   try {
-    const { currentPassword, newPassword } = req.body;
-    if (!currentPassword || !newPassword) {
-      return res.status(400).json({ error: 'currentPassword and newPassword are required' });
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'currentPassword and newPassword are required' });
     }
 
-    await AuthService.changePassword(req.user!.id, currentPassword, newPassword);
+    await AuthService.changePassword(req.user!.id, parsed.data.currentPassword, parsed.data.newPassword);
 
     // Mint a fresh session cookie for the current device after revoking all old sessions
     const freshRefreshToken = await AuthService.createRefreshToken(req.user!.id);
@@ -139,11 +181,11 @@ router.post('/change-password', requireAuth, async (req, res) => {
 
 router.post('/forgot-password', async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email || typeof email !== 'string') {
-      return res.status(400).json({ error: 'Email is required' });
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Email is required' });
     }
-    await AuthService.requestPasswordReset(email);
+    await AuthService.requestPasswordReset(parsed.data.email);
     res.json({ data: { message: 'If an account with that email exists, a reset link has been sent.' } });
   } catch (error) {
     console.error('Forgot password error:', error);
@@ -153,11 +195,11 @@ router.post('/forgot-password', async (req, res) => {
 
 router.post('/reset-password', async (req, res) => {
   try {
-    const { token, newPassword } = req.body;
-    if (!token || !newPassword) {
-      return res.status(400).json({ error: 'token and newPassword are required' });
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'token and newPassword are required' });
     }
-    await AuthService.resetPassword(token, newPassword);
+    await AuthService.resetPassword(parsed.data.token, parsed.data.newPassword);
     clearRefreshCookie(res);
     res.json({ data: { message: 'Password has been reset. You can now log in.' } });
   } catch (error: any) {

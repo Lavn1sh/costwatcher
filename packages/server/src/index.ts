@@ -27,9 +27,15 @@ import { policiesRouter } from './routes/policies';
 import { budgetsRouter } from './routes/budgets';
 import { pricingRouter } from './routes/pricing';
 import { docsRouter } from './routes/docs';
+import { parseTrustProxy } from './config/runtime';
+import { securityHeaders } from './middleware/security';
 
 const app = express();
 const port = process.env.PORT || 3000;
+
+app.disable('x-powered-by');
+app.set('trust proxy', parseTrustProxy());
+app.use(securityHeaders);
 
 process.on('uncaughtException', (err) => {
   logger.fatal({ err }, 'Uncaught Exception');

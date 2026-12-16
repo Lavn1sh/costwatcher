@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { db } from '../db/client';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { AuditService } from '../services/audit.service';
@@ -7,7 +8,37 @@ export const pricingRouter = Router();
 
 pricingRouter.use(requireAuth);
 
-const ALLOWED_UNIT_TYPES = ['token', 'message', 'minute', 'segment'];
+const ALLOWED_UNIT_TYPES = ['token', 'message', 'minute', 'segment'] as const;
+
+const createPricingRuleSchema = z
+  .object({
+    provider: z.string().trim().min(1).optional(),
+    provider_id: z.string().uuid().optional(),
+    model: z.string().trim().min(1, 'model is required').max(150),
+    unit_type: z.enum(ALLOWED_UNIT_TYPES).default('token'),
+    input_price_per_unit: z.union([z.number(), z.string()]).optional(),
+    output_price_per_unit: z.union([z.number(), z.string()]).optional(),
+    cached_input_price_per_unit: z.union([z.number(), z.string()]).optional(),
+    input_price_per_million: z.union([z.number(), z.string()]).optional(),
+    output_price_per_million: z.union([z.number(), z.string()]).optional(),
+    cached_input_price_per_million: z.union([z.number(), z.string()]).optional(),
+    effective_from: z.string().optional(),
+    effective_to: z.string().nullable().optional(),
+  })
+  .refine((data) => Boolean(data.provider || data.provider_id), {
+    message: 'provider (or provider_id) is required',
+  });
+
+const updatePricingRuleSchema = z.object({
+  input_price_per_unit: z.union([z.number(), z.string()]).optional(),
+  output_price_per_unit: z.union([z.number(), z.string()]).optional(),
+  cached_input_price_per_unit: z.union([z.number(), z.string()]).optional(),
+  input_price_per_million: z.union([z.number(), z.string()]).optional(),
+  output_price_per_million: z.union([z.number(), z.string()]).optional(),
+  cached_input_price_per_million: z.union([z.number(), z.string()]).optional(),
+  effective_from: z.string().optional(),
+  effective_to: z.string().nullable().optional(),
+});
 
 function resolvePerUnitPrice(perUnit: unknown, perMillion: unknown): number | null {
   if (perMillion !== undefined && perMillion !== null && perMillion !== '') {
@@ -24,19 +55,21 @@ function resolvePerUnitPrice(perUnit: unknown, perMillion: unknown): number | nu
 }
 
 // GET /api/v1/pricing-rules
+// Returns global defaults (org_id IS NULL) and the caller's org-specific overrides (org_id = req.user.orgId).
 pricingRouter.get('/', async (req, res) => {
   try {
     const providerFilter = req.query.provider as string | undefined;
     const includeExpired = req.query.include_expired === 'true';
 
-    const params: any[] = [];
+    const params: any[] = [req.user!.orgId];
     let query = `
-      SELECT pr.id, pr.provider_id, p.name as provider_name, p.display_name as provider_display_name,
+      SELECT pr.id, pr.org_id, (pr.org_id IS NOT NULL) AS is_override,
+             pr.provider_id, p.name as provider_name, p.display_name as provider_display_name,
              pr.model, pr.unit_type, pr.input_price_per_unit, pr.output_price_per_unit,
              pr.cached_input_price_per_unit, pr.effective_from, pr.effective_to, pr.created_at
       FROM pricing_rules pr
       JOIN providers p ON pr.provider_id = p.id
-      WHERE 1=1
+      WHERE (pr.org_id = $1 OR pr.org_id IS NULL)
     `;
 
     if (providerFilter) {
@@ -48,7 +81,7 @@ pricingRouter.get('/', async (req, res) => {
       query += ` AND (pr.effective_to IS NULL OR pr.effective_to > current_date)`;
     }
 
-    query += ` ORDER BY p.name ASC, pr.model ASC, pr.effective_from DESC`;
+    query += ` ORDER BY p.name ASC, pr.model ASC, (pr.org_id IS NOT NULL) DESC, pr.effective_from DESC`;
 
     const [rulesRes, providersRes] = await Promise.all([
       db.query(query, params),
@@ -70,13 +103,19 @@ pricingRouter.get('/', async (req, res) => {
 });
 
 // POST /api/v1/pricing-rules
+// Always creates an organization-scoped pricing override so tenants cannot mutate the global catalog.
 pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res) => {
   try {
+    const parsed = createPricingRuleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid pricing rule payload' });
+    }
+
     const {
       provider,
       provider_id,
-      model,
-      unit_type = 'token',
+      model: trimmedModel,
+      unit_type,
       input_price_per_unit,
       output_price_per_unit,
       cached_input_price_per_unit,
@@ -85,15 +124,7 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
       cached_input_price_per_million,
       effective_from,
       effective_to = null,
-    } = req.body;
-
-    const trimmedModel = typeof model === 'string' ? model.trim() : '';
-    if (!trimmedModel || (!provider && !provider_id)) {
-      return res.status(400).json({ error: 'provider (or provider_id) and model are required' });
-    }
-    if (!ALLOWED_UNIT_TYPES.includes(unit_type)) {
-      return res.status(400).json({ error: `unit_type must be one of: ${ALLOWED_UNIT_TYPES.join(', ')}` });
-    }
+    } = parsed.data;
 
     const inputPrice = resolvePerUnitPrice(input_price_per_unit, input_price_per_million);
     const outputPrice = resolvePerUnitPrice(output_price_per_unit, output_price_per_million);
@@ -126,12 +157,13 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
 
     const result = await db.query(
       `INSERT INTO pricing_rules (
-         provider_id, model, unit_type, input_price_per_unit, output_price_per_unit,
+         org_id, provider_id, model, unit_type, input_price_per_unit, output_price_per_unit,
          cached_input_price_per_unit, effective_from, effective_to
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING *`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING *, (org_id IS NOT NULL) AS is_override`,
       [
+        req.user!.orgId,
         resolvedProviderId,
         trimmedModel,
         unit_type,
@@ -168,6 +200,11 @@ pricingRouter.post('/', requireRole(['org_owner', 'org_admin']), async (req, res
 // PUT /api/v1/pricing-rules/:id
 pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, res) => {
   try {
+    const parsed = updatePricingRuleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid pricing rule update' });
+    }
+
     const {
       input_price_per_unit,
       output_price_per_unit,
@@ -177,13 +214,22 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
       cached_input_price_per_million,
       effective_from,
       effective_to,
-    } = req.body;
+    } = parsed.data;
 
     const existingRes = await db.query('SELECT * FROM pricing_rules WHERE id = $1', [req.params.id]);
     if (existingRes.rows.length === 0) {
       return res.status(404).json({ error: 'Pricing rule not found' });
     }
     const existing = existingRes.rows[0];
+
+    if (existing.org_id === null) {
+      return res.status(403).json({
+        error: 'Global default pricing rules are read-only. Create an organization override for this model instead.',
+      });
+    }
+    if (existing.org_id !== req.user!.orgId) {
+      return res.status(404).json({ error: 'Pricing rule not found' });
+    }
 
     const nextInputPrice =
       input_price_per_unit !== undefined || input_price_per_million !== undefined
@@ -212,9 +258,9 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
            cached_input_price_per_unit = $3,
            effective_from = $4,
            effective_to = $5
-       WHERE id = $6
-       RETURNING *`,
-      [nextInputPrice, nextOutputPrice, nextCachedInputPrice, nextEffectiveFrom, nextEffectiveTo, req.params.id]
+       WHERE id = $6 AND org_id = $7
+       RETURNING *, (org_id IS NOT NULL) AS is_override`,
+      [nextInputPrice, nextOutputPrice, nextCachedInputPrice, nextEffectiveFrom, nextEffectiveTo, req.params.id, req.user!.orgId]
     );
 
     await AuditService.log(
@@ -241,8 +287,18 @@ pricingRouter.put('/:id', requireRole(['org_owner', 'org_admin']), async (req, r
 // DELETE /api/v1/pricing-rules/:id
 pricingRouter.delete('/:id', requireRole(['org_owner', 'org_admin']), async (req, res) => {
   try {
-    const existingRes = await db.query('SELECT id, model FROM pricing_rules WHERE id = $1', [req.params.id]);
+    const existingRes = await db.query('SELECT id, org_id, model FROM pricing_rules WHERE id = $1', [req.params.id]);
     if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Pricing rule not found' });
+    }
+    const existing = existingRes.rows[0];
+
+    if (existing.org_id === null) {
+      return res.status(403).json({
+        error: 'Global default pricing rules cannot be deleted. Create an organization override for this model instead.',
+      });
+    }
+    if (existing.org_id !== req.user!.orgId) {
       return res.status(404).json({ error: 'Pricing rule not found' });
     }
 
@@ -254,7 +310,7 @@ pricingRouter.delete('/:id', requireRole(['org_owner', 'org_admin']), async (req
       });
     }
 
-    await db.query('DELETE FROM pricing_rules WHERE id = $1', [req.params.id]);
+    await db.query('DELETE FROM pricing_rules WHERE id = $1 AND org_id = $2', [req.params.id, req.user!.orgId]);
 
     await AuditService.log(
       req.user!.orgId,
@@ -262,7 +318,7 @@ pricingRouter.delete('/:id', requireRole(['org_owner', 'org_admin']), async (req
       'pricing_rule_deleted',
       'pricing_rule',
       req.params.id,
-      { model: existingRes.rows[0].model }
+      { model: existing.model }
     );
 
     res.json({ data: { message: 'Pricing rule deleted' }, error: null, meta: {} });

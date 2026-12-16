@@ -9,6 +9,9 @@ Before deploying, you must provide the following environment variables. In Docke
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `NODE_ENV` | Must be `production` | `production` |
+| `DEPLOYMENT_MODE` | `self_hosted` (default) or `cloud` (strict multi-tenant SaaS defaults) | `self_hosted` |
+| `SIGNUP_MODE` | `first_org_only` (default in self-hosted), `open` (default in cloud), or `closed` | `first_org_only` |
+| `TRUST_PROXY` | Reverse proxy hops (`1`, `true`, `false`); defaults to `1` in production | `1` |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://user:pass@host:5432/db` |
 | `DATABASE_POOL_SIZE` | Max number of DB connections | `10` |
 | `DATABASE_SSL` | Enable TLS for managed Postgres (auto-detected if `sslmode=require` is in URL) | `false` |

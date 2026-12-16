@@ -3,6 +3,22 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
+import { DeploymentMode, SignupMode, getDeploymentMode, getSignupMode } from '../config/runtime';
+
+export class SignupDisabledError extends Error {
+  statusCode = 403;
+  constructor(message: string) {
+    super(message);
+    this.name = 'SignupDisabledError';
+  }
+}
+
+export interface PublicAuthConfig {
+  deploymentMode: DeploymentMode;
+  signupMode: SignupMode;
+  signupAllowed: boolean;
+  needsInitialSetup: boolean;
+}
 
 const DEV_FALLBACK_JWT_SECRET = 'super_secret_costwatcher_key_do_not_use_in_prod';
 
@@ -41,6 +57,24 @@ function hashToken(rawToken: string): string {
 }
 
 export class AuthService {
+  static async getPublicAuthConfig(): Promise<PublicAuthConfig> {
+    const deploymentMode = getDeploymentMode();
+    const signupMode = getSignupMode();
+
+    const countRes = await db.query('SELECT COUNT(*)::int AS cnt FROM organizations');
+    const orgCount = Number(countRes.rows[0]?.cnt || 0);
+    const needsInitialSetup = orgCount === 0;
+    const signupAllowed =
+      signupMode === 'open' || (signupMode === 'first_org_only' && needsInitialSetup);
+
+    return {
+      deploymentMode,
+      signupMode,
+      signupAllowed,
+      needsInitialSetup,
+    };
+  }
+
   static signAccessToken(user: AuthUser): string {
     return jwt.sign(user, getJwtSecret(), { expiresIn: JWT_ACCESS_EXPIRY });
   }
@@ -128,9 +162,25 @@ export class AuthService {
       throw new Error('Password must be at least 8 characters long');
     }
 
+    const signupMode = getSignupMode();
+    if (signupMode === 'closed') {
+      throw new SignupDisabledError('Public registration is disabled. Ask an administrator for an invite link.');
+    }
+
     const client = await db.getClient();
     try {
       await client.query('BEGIN');
+
+      if (signupMode === 'first_org_only') {
+        // Serialize first-org check so concurrent requests cannot race past the single-org lock
+        await client.query('SELECT pg_advisory_xact_lock(7042071)');
+        const countRes = await client.query('SELECT COUNT(*)::int AS cnt FROM organizations');
+        if (Number(countRes.rows[0]?.cnt || 0) > 0) {
+          throw new SignupDisabledError(
+            'Initial organization setup is already complete. Ask an administrator for an invite link.'
+          );
+        }
+      }
 
       const orgSlug = orgName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
       if (!orgSlug) {

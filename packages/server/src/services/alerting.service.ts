@@ -1,6 +1,7 @@
 import { db } from '../db/client';
 import * as nodemailer from 'nodemailer';
 import { NotificationService, AlertPayload } from './notification.service';
+import { shouldAllowGlobalAlertFallback } from '../config/runtime';
 
 function formatAlertSummary(alert: any): string {
   const details = alert.details;
@@ -57,8 +58,9 @@ export class AlertingService {
     // Dispatch to user-connected notification channels (Slack, Discord, Webhook, Email)
     const { sent } = await this.dispatchAlertChannels(alert);
 
-    // Fall back to global environment Slack/SMTP hooks when no user channels matched
-    if (sent === 0) {
+    // Fall back to global environment Slack/SMTP hooks only in self-hosted mode
+    // (disabled in multi-tenant cloud mode so alerts never cross organization boundaries)
+    if (sent === 0 && shouldAllowGlobalAlertFallback()) {
       await this.notifySlack(alert);
       await this.notifyEmail(alert);
     }

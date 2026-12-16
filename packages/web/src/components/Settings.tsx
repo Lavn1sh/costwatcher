@@ -505,7 +505,7 @@ export function Settings() {
               <VStack gap={1}>
                 <Heading level={4}>Add or Override Model Pricing</Heading>
                 <Text type="supporting" color="secondary">
-                  Prices are entered in USD per 1 million tokens. Dated model snapshots (e.g. gpt-4o-2024-08-06) inherit the closest matching prefix rule.
+                  Prices are entered in USD per 1 million tokens. Rules you create apply as organization-scoped overrides taking precedence over the global default catalog.
                 </Text>
               </VStack>
               <form onSubmit={createPricingRule}>
@@ -601,6 +601,7 @@ export function Settings() {
                       <tr>
                         <th>Provider</th>
                         <th>Model</th>
+                        <th>Scope</th>
                         <th>Input ($ / 1M)</th>
                         <th>Cached ($ / 1M)</th>
                         <th>Output ($ / 1M)</th>
@@ -613,6 +614,11 @@ export function Settings() {
                         <tr key={r.id}>
                           <td>{r.provider_display_name || r.provider_name}</td>
                           <td style={{ fontWeight: 600 }}>{r.model}</td>
+                          <td>
+                            <span className={`cw-badge ${r.is_override ? 'cw-badge--info' : 'cw-badge--neutral'}`}>
+                              {r.is_override ? 'Org Override' : 'Global Default'}
+                            </span>
+                          </td>
                           <td className="cw-num">${(Number(r.input_price_per_unit) * 1_000_000).toFixed(3)}</td>
                           <td className="cw-num" style={{ color: 'var(--cw-text-secondary)' }}>
                             {Number(r.cached_input_price_per_unit || 0) > 0
@@ -624,17 +630,37 @@ export function Settings() {
                             {new Date(r.effective_from).toISOString().split('T')[0]}
                           </td>
                           <td>
-                            <HStack gap={1} vAlign="center">
-                              <Button variant="ghost" size="sm" label="Retire" onClick={() => retirePricingRule(r.id)} />
-                              <InlineConfirm
-                                isConfirming={confirmDeleteRuleId === r.id}
-                                label="Delete"
-                                confirmLabel="Confirm"
-                                onRequest={() => setConfirmDeleteRuleId(r.id)}
-                                onConfirm={() => deletePricingRule(r.id)}
-                                onCancel={() => setConfirmDeleteRuleId(null)}
+                            {r.is_override ? (
+                              <HStack gap={1} vAlign="center">
+                                <Button variant="ghost" size="sm" label="Retire" onClick={() => retirePricingRule(r.id)} />
+                                <InlineConfirm
+                                  isConfirming={confirmDeleteRuleId === r.id}
+                                  label="Delete"
+                                  confirmLabel="Confirm"
+                                  onRequest={() => setConfirmDeleteRuleId(r.id)}
+                                  onConfirm={() => deletePricingRule(r.id)}
+                                  onCancel={() => setConfirmDeleteRuleId(null)}
+                                />
+                              </HStack>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                label="Override"
+                                onClick={() => {
+                                  setRuleProvider(r.provider_name || 'openai');
+                                  setRuleModel(r.model);
+                                  setRuleInputPerMillion((Number(r.input_price_per_unit) * 1_000_000).toFixed(3));
+                                  setRuleCachedInputPerMillion(
+                                    Number(r.cached_input_price_per_unit || 0) > 0
+                                      ? (Number(r.cached_input_price_per_unit) * 1_000_000).toFixed(3)
+                                      : ''
+                                  );
+                                  setRuleOutputPerMillion((Number(r.output_price_per_unit) * 1_000_000).toFixed(3));
+                                  toast.info(`Loaded ${r.model} into the override form above`);
+                                }}
                               />
-                            </HStack>
+                            )}
                           </td>
                         </tr>
                       ))}

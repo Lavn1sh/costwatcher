@@ -80,8 +80,13 @@ export class IngestionService {
       metadata.model = requestModel;
     }
 
-    // Get pricing rule
-    const rule = await this.pricingService.getActiveRule(providerName, metadata.model);
+    // Get pricing rule (org-specific override takes precedence over global default catalog)
+    const rule = await this.pricingService.getActiveRule(
+      providerName,
+      metadata.model,
+      new Date(),
+      resolvedKey.org_id
+    );
     
     let inputCost = 0;
     let cachedInputCost = 0;

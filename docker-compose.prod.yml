@@ -7,6 +7,9 @@ services:
       - "3000:3000"
     environment:
       NODE_ENV: production
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-self_hosted}
+      SIGNUP_MODE: ${SIGNUP_MODE:-first_org_only}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       DATABASE_URL: ${DATABASE_URL:-postgres://costwatcher:costwatcher@postgres:5432/costwatcher}
       DATABASE_SSL: ${DATABASE_SSL:-false}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}

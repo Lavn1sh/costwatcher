@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Card } from '@astryxdesign/core/Card';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Button } from '@astryxdesign/core/Button';
@@ -29,6 +29,29 @@ export const Login = ({
   const [infoMessage, setInfoMessage] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [signupAllowed, setSignupAllowed] = useState(true);
+  const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/v1/auth/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (cancelled || !payload?.data) return;
+        const { signupAllowed: allowed, needsInitialSetup: initial } = payload.data;
+        setSignupAllowed(Boolean(allowed));
+        setNeedsInitialSetup(Boolean(initial));
+        if (!resetToken && initial) {
+          setView('register');
+        } else if (!resetToken && !allowed) {
+          setView((prev) => (prev === 'register' ? 'login' : prev));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [resetToken]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,13 +164,21 @@ export const Login = ({
 
             <Heading level={3}>
               {view === 'register'
-                ? 'Create an Account'
+                ? needsInitialSetup
+                  ? 'Initial Admin Setup'
+                  : 'Create an Account'
                 : view === 'forgot'
                   ? 'Reset Your Password'
                   : view === 'reset'
                     ? 'Choose a New Password'
                     : 'Sign in to CostWatcher'}
             </Heading>
+
+            {view === 'register' && needsInitialSetup && (
+              <div className="cw-alert cw-alert--success">
+                Create the first organization and owner account to initialize this CostWatcher instance.
+              </div>
+            )}
 
             {view === 'register' && (
               <>
@@ -221,17 +252,25 @@ export const Login = ({
               />
             )}
 
-            <Button
-              type="button"
-              variant="ghost"
-              width="100%"
-              onClick={() => {
-                setError('');
-                setInfoMessage('');
-                setView(view === 'login' ? 'register' : 'login');
-              }}
-              label={view === 'login' ? "Don't have an account? Sign up" : 'Back to Sign In'}
-            />
+            {(view !== 'login' || signupAllowed) && (
+              <Button
+                type="button"
+                variant="ghost"
+                width="100%"
+                onClick={() => {
+                  setError('');
+                  setInfoMessage('');
+                  setView(view === 'login' ? 'register' : 'login');
+                }}
+                label={view === 'login' ? "Don't have an account? Sign up" : 'Back to Sign In'}
+              />
+            )}
+
+            {view === 'login' && !signupAllowed && (
+              <Text type="supporting" color="secondary" style={{ textAlign: 'center' }}>
+                Public registration is disabled. Ask your organization admin for an invite link.
+              </Text>
+            )}
           </VStack>
         </form>
       </Card>

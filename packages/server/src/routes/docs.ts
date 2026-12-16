@@ -20,7 +20,8 @@ const openApiSpec = {
   paths: {
     '/health': { get: { tags: ['System'], summary: 'Liveness probe', responses: { '200': { description: 'OK' } } } },
     '/ready': { get: { tags: ['System'], summary: 'Readiness probe (Postgres + Redis)', responses: { '200': { description: 'Ready' }, '503': { description: 'Degraded' } } } },
-    '/api/v1/auth/register': { post: { tags: ['Auth'], summary: 'Register new organization and org_owner account', responses: { '201': { description: 'Session created' } } } },
+    '/api/v1/auth/config': { get: { tags: ['Auth'], summary: 'Public auth/deployment configuration (deploymentMode, signupAllowed, needsInitialSetup)', responses: { '200': { description: 'Config' } } } },
+    '/api/v1/auth/register': { post: { tags: ['Auth'], summary: 'Register new organization and org_owner account (governed by SIGNUP_MODE)', responses: { '201': { description: 'Session created' }, '403': { description: 'Public registration disabled' } } } },
     '/api/v1/auth/login': { post: { tags: ['Auth'], summary: 'Authenticate and receive access token + httpOnly refresh cookie', responses: { '200': { description: 'Authenticated' } } } },
     '/api/v1/auth/refresh': { post: { tags: ['Auth'], summary: 'Rotate refresh cookie and issue new short-lived access token', responses: { '200': { description: 'Rotated' } } } },
     '/api/v1/auth/logout': { post: { tags: ['Auth'], summary: 'Revoke refresh session and clear cookie', responses: { '200': { description: 'Logged out' } } } },

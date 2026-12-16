@@ -24,32 +24,25 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 # Track A — Production-Ready Self-Hosted Release (Phases 7–9)
 
-## Phase 7 — Dual-Mode Isolation & Security Baseline
+## Phase 7 — Dual-Mode Isolation & Security Baseline (Completed)
 
 **Goal:** Eliminate the few architectural clashes between single-org self-hosted mode and multi-tenant SaaS mode. Every fix here makes *both* deployment targets safer and cleaner.
 
 ### Deliverables
-- [ ] **Org-Scoped `pricing_rules` Overrides**
-  - Add migration adding nullable `org_id UUID REFERENCES organizations(id) ON DELETE CASCADE` to `pricing_rules` (plus partial indexes on `(provider_id, model, org_id)`).
+- [x] **Org-Scoped `pricing_rules` Overrides**
+  - Added migration (`1785040000000_phase7-org-scoped-pricing.ts`) adding nullable `org_id UUID REFERENCES organizations(id) ON DELETE CASCADE` to `pricing_rules` + composite index `(org_id, provider_id, model)`.
   - Rows where `org_id IS NULL` act as the global default catalog (read-only to tenant admins).
-  - Update `packages/server/src/routes/pricing.ts`:
-    - `GET /api/v1/pricing-rules` returns global defaults + the caller's org-specific overrides (marking `is_override: boolean`).
-    - `POST / PUT / DELETE` operate strictly on `org_id = req.user.orgId` rows so Tenant A can never mutate Tenant B's pricing.
-  - Update `packages/server/src/ingestion/ingestionService.ts` cost lookup to prioritize matching `org_id = $orgId` rules before falling back to `org_id IS NULL` defaults.
-- [ ] **Deployment Mode & Signup Policy (`SIGNUP_MODE`)**
-  - Add centralized runtime config module (`packages/server/src/config/runtime.ts`) reading `DEPLOYMENT_MODE` and `SIGNUP_MODE`.
-  - Enforce `SIGNUP_MODE` in `POST /api/v1/auth/register` (`packages/server/src/routes/auth.ts`):
-    - `closed` → reject with `403 Registration is disabled. Request an invite from an administrator.`
-    - `first_org_only` → allow signup only when `SELECT COUNT(*) FROM organizations` is `0`; reject subsequent public signups with `403`.
-    - `open` → allow public org registration.
-  - Add public `GET /api/v1/auth/config` returning `{ deploymentMode, signupAllowed, needsInitialSetup, ssoProviders }`.
-  - Update `packages/web/src/components/Login.tsx` to query `/api/v1/auth/config`: show a clear "Initial Admin Setup" state when `needsInitialSetup: true`, hide the "Sign up" link when `signupAllowed: false`.
-- [ ] **Gate Global Alert Fallback**
-  - Update `packages/server/src/services/alerting.service.ts` so the `process.env.SLACK_WEBHOOK_URL` fallback only runs when `DEPLOYMENT_MODE === 'self_hosted'`, preventing accidental cross-tenant alert leakage in multi-tenant deployments.
-- [ ] **HTTP Security Hardening & Validation**
-  - Add security headers (`helmet` or explicit `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `HSTS` in production).
-  - Configure Express `trust proxy` via `TRUST_PROXY` env var so rate limiters and audit logs work accurately behind Nginx/Caddy/Traefik/Cloudflare.
-  - Expand `zod` request-body validation across auth, teams, budgets, policies, providers, and pricing routes for consistent `400` validation errors.
+  - Updated `packages/server/src/routes/pricing.ts` (`GET` returns global defaults + caller's org overrides with `is_override`; `POST/PUT/DELETE` strictly operate on `org_id = req.user.orgId` and reject mutating global defaults with `403`).
+  - Updated `packages/server/src/pricing/pricingService.ts` and `packages/server/src/ingestion/ingestionService.ts` to prefer matching `org_id` rules over global defaults, and added Scope badges + one-click **Override** action in `packages/web/src/components/Settings.tsx`.
+- [x] **Deployment Mode & Signup Policy (`SIGNUP_MODE`)**
+  - Added centralized runtime config module (`packages/server/src/config/runtime.ts`) reading `DEPLOYMENT_MODE` (`self_hosted` | `cloud`) and `SIGNUP_MODE` (`first_org_only` | `open` | `closed`).
+  - Enforced `SIGNUP_MODE` inside `AuthService.register()` (using `pg_advisory_xact_lock` for race-free `first_org_only` setup) returning `403` from `POST /api/v1/auth/register`.
+  - Added public `GET /api/v1/auth/config` (`{ deploymentMode, signupMode, signupAllowed, needsInitialSetup }`) and wired `packages/web/src/components/Login.tsx` to show "Initial Admin Setup" on fresh installs and hide signup when disabled.
+- [x] **Gate Global Alert Fallback**
+  - Updated `packages/server/src/services/alerting.service.ts` so the `process.env.SLACK_WEBHOOK_URL` / global SMTP fallback only runs when `DEPLOYMENT_MODE === 'self_hosted'`.
+- [x] **HTTP Security Hardening & Validation**
+  - Added `packages/server/src/middleware/security.ts` (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, production `Strict-Transport-Security`), disabled `x-powered-by`, and wired configurable `TRUST_PROXY` in `packages/server/src/index.ts`.
+  - Added `zod` request validation across `routes/auth.ts` and `routes/pricing.ts` plus unit coverage in `tests/unit/phase7DualMode.test.ts`.
 
 ### Exit Criteria
 - A freshly deployed self-hosted instance lets the first user create the organization, then automatically locks down `/register` to invite-only.

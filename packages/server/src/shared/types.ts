@@ -1,5 +1,6 @@
 export interface PricingRule {
   id: string;
+  org_id?: string | null;
   provider_id: string;
   model: string;
   unit_type: 'token' | 'message' | 'minute' | 'segment';
