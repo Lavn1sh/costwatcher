@@ -189,4 +189,30 @@ export class ProxyConfigCache {
       return { allowed: true, remaining: rpmLimit, retryAfterSeconds: 0 };
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Per-Organization Fixed-Window RPM Limiter (noisy-neighbor protection)
+  // ---------------------------------------------------------------------------
+  static async checkOrgRateLimit(
+    orgId: string,
+    rpmLimit: number
+  ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+    const currentMinute = Math.floor(Date.now() / 60000);
+    const redisKey = `org:${orgId}:proxy:rpm:${currentMinute}`;
+    const secondsLeft = Math.max(1, 60 - (Math.floor(Date.now() / 1000) % 60));
+    try {
+      const count = await redis.incr(redisKey);
+      if (count === 1) {
+        await redis.expire(redisKey, 70);
+      }
+      return {
+        allowed: count <= rpmLimit,
+        remaining: Math.max(0, rpmLimit - count),
+        retryAfterSeconds: secondsLeft,
+      };
+    } catch {
+      // Fail open if Redis is temporarily unavailable
+      return { allowed: true, remaining: rpmLimit, retryAfterSeconds: 0 };
+    }
+  }
 }

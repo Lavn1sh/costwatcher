@@ -110,7 +110,7 @@ dashboardRoutes.get('/cost-over-time', async (req, res) => {
     query += getDateRangeClause(range, 'd.date');
     query += ` GROUP BY date ORDER BY date ASC`;
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     res.json({ data: { series: result.rows }, error: null, meta: { range: range || 'last_30_days' } });
   } catch (err) {
     console.error(err);
@@ -168,7 +168,7 @@ dashboardRoutes.get('/cost-breakdown', async (req, res) => {
       query += ` GROUP BY t.id, t.name ORDER BY total_cost DESC`;
     }
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     res.json({ data: { dimension, items: result.rows }, error: null, meta: { range: range || 'last_30_days' } });
   } catch (err) {
     console.error(err);
@@ -191,7 +191,7 @@ dashboardRoutes.get('/top-users', async (req, res) => {
     query += getDateRangeClause(range, 'd.date');
     query += ` GROUP BY end_user_id, t.name ORDER BY cost DESC LIMIT 10`;
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     res.json({ data: { users: result.rows }, error: null, meta: {} });
   } catch (err) {
     console.error(err);
@@ -220,7 +220,7 @@ dashboardRoutes.get('/tags', async (req, res) => {
 
     query += ` GROUP BY tag_key, tag_value ORDER BY tag_key ASC, total_cost DESC`;
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     res.json({ data: { tags: result.rows }, error: null, meta: {} });
   } catch (err) {
     console.error(err);
@@ -244,7 +244,7 @@ dashboardRoutes.get('/budget-status', async (req, res) => {
     query += getTeamScope(req, params, 'b');
     query += ` GROUP BY b.id, b.month, b.amount, b.alert_threshold_pct, b.enforcement_mode, b.team_id, t.name ORDER BY t.name ASC`;
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     
     // Add forecasting
     const now = new Date();
@@ -328,8 +328,8 @@ dashboardRoutes.get('/usage-events', async (req, res) => {
     `;
 
     const [countRes, eventsRes] = await Promise.all([
-      db.query(countQuery, params),
-      db.query(dataQuery, dataParams),
+      db.readQuery(countQuery, params),
+      db.readQuery(dataQuery, dataParams),
     ]);
 
     res.json({
@@ -380,7 +380,7 @@ dashboardRoutes.get('/export/csv', async (req, res) => {
     query += getDateRangeClause(req.query.range as string | undefined, 'd.date');
     query += ` ORDER BY d.date DESC, t.name ASC`;
 
-    const result = await db.query(query, params);
+    const result = await db.readQuery(query, params);
     
     // Convert to CSV
     const rows = result.rows;

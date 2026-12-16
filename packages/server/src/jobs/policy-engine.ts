@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { db } from '../db/client';
 import { NotificationService } from '../services/notification.service';
 import { connection as redis } from './queue';
+import { withDistributedLock } from '../utils/distributedLock';
 
 /**
  * Runs every 5 minutes.
@@ -9,9 +10,11 @@ import { connection as redis } from './queue';
  */
 export const startPolicyEngine = () => {
   const task = cron.schedule('*/5 * * * *', async () => {
-    console.log('[Job:PolicyEngine] Evaluating policies...');
     try {
-      await evaluatePolicies();
+      await withDistributedLock('cron:policy-engine', 4 * 60 * 1000, async () => {
+        console.log('[Job:PolicyEngine] Evaluating policies...');
+        await evaluatePolicies();
+      });
     } catch (err) {
       console.error('[Job:PolicyEngine] Error evaluating policies:', err);
     }

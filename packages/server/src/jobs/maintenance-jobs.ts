@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import * as nodemailer from 'nodemailer';
 import { db } from '../db/client';
+import { withDistributedLock } from '../utils/distributedLock';
 
 /**
  * Reconciles daily_team_cost rollups over the past 7 days against raw usage_events + cost_records.
@@ -116,8 +117,10 @@ export const startRollupReconciler = () => {
   // Run daily at 03:00 UTC
   const task = cron.schedule('0 3 * * *', async () => {
     try {
-      const updated = await reconcileDailyRollups();
-      console.log(`[Job:RollupReconciler] Reconciled ${updated} rollup row(s).`);
+      await withDistributedLock('cron:rollup-reconciler', 30 * 60 * 1000, async () => {
+        const updated = await reconcileDailyRollups();
+        console.log(`[Job:RollupReconciler] Reconciled ${updated} rollup row(s).`);
+      });
     } catch (err) {
       console.error('[Job:RollupReconciler] Error reconciling rollups:', err);
     }
@@ -129,8 +132,10 @@ export const startWeeklyDigest = () => {
   // Run every Monday at 08:00 UTC
   const task = cron.schedule('0 8 * * 1', async () => {
     try {
-      await sendWeeklyDigests();
-      console.log('[Job:WeeklyDigest] Weekly digest emails processed.');
+      await withDistributedLock('cron:weekly-digest', 30 * 60 * 1000, async () => {
+        await sendWeeklyDigests();
+        console.log('[Job:WeeklyDigest] Weekly digest emails processed.');
+      });
     } catch (err) {
       console.error('[Job:WeeklyDigest] Error sending weekly digests:', err);
     }
@@ -161,10 +166,12 @@ export const startRetentionPruner = () => {
   // Run daily at 04:00 UTC (after 03:00 rollup reconciliation)
   const task = cron.schedule('0 4 * * *', async () => {
     try {
-      const deleted = await pruneOldUsageEvents();
-      if (deleted > 0) {
-        console.log(`[Job:RetentionPruner] Pruned ${deleted} raw usage event(s).`);
-      }
+      await withDistributedLock('cron:retention-pruner', 30 * 60 * 1000, async () => {
+        const deleted = await pruneOldUsageEvents();
+        if (deleted > 0) {
+          console.log(`[Job:RetentionPruner] Pruned ${deleted} raw usage event(s).`);
+        }
+      });
     } catch (err) {
       console.error('[Job:RetentionPruner] Error pruning usage events:', err);
     }

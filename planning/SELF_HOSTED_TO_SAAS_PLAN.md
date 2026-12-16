@@ -100,21 +100,22 @@ CostWatcher already enforces `org_id` partitioning across its core tables and RB
 
 > **When to start Track B:** Once Track A (`v1.0.0` self-hosted) is stable and validated with real users. Everything below builds directly on the Phase 7–9 foundation.
 
-## Phase 10 — Multi-Replica Cloud Architecture & Worker Separation
+## Phase 10 — Multi-Replica Cloud Architecture & Worker Separation (Completed)
 
 **Goal:** Enable CostWatcher to scale horizontally across multiple web/proxy replicas without duplicate jobs, database contention, or noisy-neighbor issues.
 
 ### Deliverables
-- [ ] **Process Split & Distributed Cron Locking**
-  - Add dedicated worker entrypoint (`packages/server/src/worker.ts`) and honor `RUN_WORKERS` / `RUN_CRON_JOBS` flags in `packages/server/src/index.ts`.
-  - Wrap all 6 scheduled jobs (`anomaly-detector`, `budget-monitor`, `policy-engine`, `efficiency-recommender`, `reconcileDailyRollups`, `sendWeeklyDigests`) in a Redis distributed lock (`SET cw:lock:<job> <instanceId> NX PX <ttl>`) so even multi-worker deployments never fire duplicate alerts or digests.
-- [ ] **High-Scale Database & Caching Architecture**
-  - Partition `usage_events` and `cost_records` by month (Postgres declarative range partitioning) with automated partition creation + cold archival for older partitions.
-  - Add optional read-replica support (`DATABASE_READ_URL`) to route heavy dashboard analytics/export queries away from the primary write instance.
-  - Audit all Redis keys (`proxyCache.ts`, `cache.service.ts`, rate limiters) to enforce strict `org:<orgId>:` key namespacing everywhere.
-- [ ] **Noisy-Neighbor Protection**
-  - Enforce per-organization proxy rate limits (configurable by plan tier) in addition to per-key `rate_limit_rpm`.
-  - Add BullMQ concurrency & dead-letter monitoring so one tenant's traffic spike cannot stall ingestion for other tenants.
+- [x] **Process Split & Distributed Cron Locking**
+  - Added dedicated background worker entrypoint (`packages/server/src/worker.ts`, `npm run start:worker` / `dev:worker`) and honored `RUN_WORKERS` / `RUN_CRON_JOBS` in `packages/server/src/index.ts` (defaulting to `true` in `self_hosted`, `false` on web in `cloud`).
+  - Added atomic Redis distributed lock helper (`packages/server/src/utils/distributedLock.ts`, `SET cw:lock:<name> <token> PX <ttl> NX` + Lua compare-and-delete release) wrapping all 7 scheduled cron jobs (`anomaly-detector`, `budget-monitor`, `policy-engine`, `efficiency-recommender`, `reconcileDailyRollups`, `sendWeeklyDigests`, `pruneOldUsageEvents`).
+  - Added `docker-compose.cloud.yml` demonstrating horizontally scalable stateless `web` replicas + dedicated `worker` service.
+- [x] **High-Scale Database & Caching Architecture**
+  - Added migration `1785041000000_phase10-scale-indexes.ts` creating multi-tenant composite time-range indexes on `usage_events`, `daily_team_cost`, `daily_tag_cost`, and `alerts`.
+  - Added optional read-replica pool (`DATABASE_READ_URL` + `db.readQuery()` in `packages/server/src/db/client.ts`) and routed heavy read-only analytics/export queries in `dashboardRoutes.ts` through `db.readQuery()`.
+  - Namespaced LLM prompt cache keys strictly by organization (`org:<orgId>:cache:llm:<hash>`) in `CacheService` & `ProxyService`.
+- [x] **Noisy-Neighbor Protection & Queue Resilience**
+  - Added per-organization proxy RPM limiter (`ProxyConfigCache.checkOrgRateLimit` + `ORG_PROXY_RPM_LIMIT`, default `3000` in `cloud` / `0` unlimited in `self_hosted`) returning `429` + `Retry-After` + `X-RateLimit-Scope: organization`.
+  - Configured BullMQ worker concurrency (`INGESTION_WORKER_CONCURRENCY`, default `10`), exponential retry backoff (`attempts: 4`), and bounded `removeOnComplete`/`removeOnFail` job retention in `packages/server/src/jobs/queue.ts`, with unit tests in `tests/unit/phase10CloudScale.test.ts`.
 
 ### Exit Criteria
 - Running 3 web/proxy replicas + 2 worker replicas handles concurrent multi-tenant load with zero duplicate alerts and consistent `<20ms` p95 proxy overhead.

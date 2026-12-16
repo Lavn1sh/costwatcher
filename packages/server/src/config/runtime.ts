@@ -3,6 +3,14 @@ export type SignupMode = 'open' | 'first_org_only' | 'closed';
 
 const VALID_SIGNUP_MODES = new Set<SignupMode>(['open', 'first_org_only', 'closed']);
 
+function parseOptionalBool(raw?: string): boolean | null {
+  if (!raw) return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === '1') return true;
+  if (lower === 'false' || lower === '0') return false;
+  return null;
+}
+
 /**
  * Returns the active deployment mode (`self_hosted` by default, or `cloud` for hosted multi-tenant SaaS).
  */
@@ -29,6 +37,48 @@ export function getSignupMode(env: NodeJS.ProcessEnv = process.env): SignupMode 
  */
 export function shouldAllowGlobalAlertFallback(env: NodeJS.ProcessEnv = process.env): boolean {
   return getDeploymentMode(env) === 'self_hosted';
+}
+
+/**
+ * Controls whether the Express web process runs the BullMQ ingestion worker in-process.
+ * Defaults to `true` in `self_hosted` (single-container) and `false` in `cloud` (dedicated worker.ts).
+ */
+export function shouldRunWorkers(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = parseOptionalBool(env.RUN_WORKERS);
+  if (explicit !== null) return explicit;
+  return getDeploymentMode(env) === 'self_hosted';
+}
+
+/**
+ * Controls whether the Express web process runs scheduled cron jobs in-process.
+ * Defaults to `true` in `self_hosted` (single-container) and `false` in `cloud` (dedicated worker.ts).
+ */
+export function shouldRunCronJobs(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = parseOptionalBool(env.RUN_CRON_JOBS);
+  if (explicit !== null) return explicit;
+  return getDeploymentMode(env) === 'self_hosted';
+}
+
+/**
+ * Per-organization proxy RPM limit for noisy-neighbor protection.
+ * `0` means unlimited (default in `self_hosted`); defaults to `3000` RPM in `cloud`.
+ */
+export function getOrgProxyRpmLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.ORG_PROXY_RPM_LIMIT?.trim();
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+  }
+  return getDeploymentMode(env) === 'cloud' ? 3000 : 0;
+}
+
+/**
+ * BullMQ ingestion worker concurrency per process (defaults to 10).
+ */
+export function getIngestionWorkerConcurrency(env: NodeJS.ProcessEnv = process.env): number {
+  const parsed = Number(env.INGESTION_WORKER_CONCURRENCY || 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return 10;
+  return Math.min(100, Math.floor(parsed));
 }
 
 /**

@@ -1,10 +1,15 @@
 import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
+import { withDistributedLock } from '../utils/distributedLock';
 
 export function startEfficiencyRecommender() {
   console.log('Starting Efficiency Recommender job...');
-  // Run every 24 hours
-  const timer = setInterval(triggerEfficiencyRecommender, 24 * 60 * 60 * 1000);
+  // Run every 24 hours with a distributed lock so multi-replica workers never duplicate recommendations
+  const timer = setInterval(() => {
+    withDistributedLock('cron:efficiency-recommender', 30 * 60 * 1000, triggerEfficiencyRecommender).catch((err) =>
+      console.error('[Job:EfficiencyRecommender] Error:', err)
+    );
+  }, 24 * 60 * 60 * 1000);
   timer.unref();
   return () => clearInterval(timer);
 }

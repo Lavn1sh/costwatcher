@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
+import { withDistributedLock } from '../utils/distributedLock';
 
 /**
  * Rolls over the latest recurring budget for any team that doesn't yet have a budget row
@@ -39,10 +40,12 @@ export const startBudgetMonitor = () => {
     console.error('[Job:BudgetMonitor] Initial recurring rollover failed:', err)
   );
   const task = cron.schedule('0 * * * *', async () => {
-    console.log('[Job:BudgetMonitor] Running budget checks...');
     try {
-      await ensureCurrentMonthRecurringBudgets();
-      await runBudgetCheck();
+      await withDistributedLock('cron:budget-monitor', 15 * 60 * 1000, async () => {
+        console.log('[Job:BudgetMonitor] Running budget checks...');
+        await ensureCurrentMonthRecurringBudgets();
+        await runBudgetCheck();
+      });
     } catch (err) {
       console.error('[Job:BudgetMonitor] Error running budget checks:', err);
     }

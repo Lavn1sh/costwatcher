@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { db } from '../db/client';
 import { AlertingService } from '../services/alerting.service';
+import { withDistributedLock } from '../utils/distributedLock';
 
 /**
  * Runs every 15 minutes.
@@ -10,9 +11,12 @@ import { AlertingService } from '../services/alerting.service';
 export const startAnomalyDetector = () => {
   const intervalMin = Math.max(1, Math.min(59, parseInt(process.env.ANOMALY_CHECK_INTERVAL_MIN || '15', 10) || 15));
   const task = cron.schedule(`*/${intervalMin} * * * *`, async () => {
-    console.log('[Job:AnomalyDetector] Running detection cycle...');
     try {
-      await runDetection();
+      const { acquired } = await withDistributedLock('cron:anomaly-detector', 10 * 60 * 1000, async () => {
+        console.log('[Job:AnomalyDetector] Running detection cycle...');
+        await runDetection();
+      });
+      if (!acquired) return;
     } catch (err) {
       console.error('[Job:AnomalyDetector] Error running detection cycle:', err);
     }

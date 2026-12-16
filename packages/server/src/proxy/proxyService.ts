@@ -6,6 +6,7 @@ import { ingestionQueue } from '../jobs/queue';
 import { EncryptionService } from '../services/encryption.service';
 import { CacheService } from '../services/cache.service';
 import { MetricsService } from '../services/metrics.service';
+import { getOrgProxyRpmLimit } from '../config/runtime';
 
 const OPENAI_STYLE_PROVIDERS = new Set(['openai', 'groq', 'openrouter', 'together', 'deepseek', 'custom']);
 const TRANSIENT_STATUS_CODES = new Set([502, 503, 504]);
@@ -189,6 +190,17 @@ export class ProxyService {
       }
     }
 
+    // Guardrail 4: Per-organization RPM rate limit (noisy-neighbor protection in cloud/multi-tenant)
+    const orgRpmLimit = getOrgProxyRpmLimit();
+    if (orgRpmLimit > 0) {
+      const orgRate = await ProxyConfigCache.checkOrgRateLimit(resolved.org_id, orgRpmLimit);
+      if (!orgRate.allowed) {
+        res.setHeader('Retry-After', String(orgRate.retryAfterSeconds));
+        res.setHeader('X-RateLimit-Scope', 'organization');
+        return res.status(429).json({ error: 'Organization proxy rate limit exceeded.' });
+      }
+    }
+
     // Fetch budget status, cache settings, and encrypted provider connection in parallel via Redis
     let budgetState = { hasBudget: false, budget: 0, spend: 0, enforcementMode: 'alert' as 'alert' | 'block' };
     let cacheSettings = { cacheEnabled: false, cacheTtlSeconds: 3600 };
@@ -226,12 +238,13 @@ export class ProxyService {
     let cacheHash: string | null = null;
     if (cacheSettings.cacheEnabled && !isStreaming && jsonBody && (jsonBody.messages || jsonBody.contents)) {
       cacheHash = CacheService.generateHash({
+        orgId: resolved.org_id,
         teamId: resolved.team_id,
         providerName,
         endpoint: req.path,
         body: jsonBody,
       });
-      const cachedResponse = await CacheService.get(cacheHash);
+      const cachedResponse = await CacheService.get(cacheHash, resolved.org_id);
       if (cachedResponse) {
         const hitLatencyMs = Date.now() - startTime;
         MetricsService.recordCacheResult(true);
@@ -451,7 +464,7 @@ export class ProxyService {
       }
 
       if (cacheSettings.cacheEnabled && cacheHash && responseBody && providerRes.status === 200) {
-        CacheService.set(cacheHash, responseBody, cacheSettings.cacheTtlSeconds).catch((err) =>
+        CacheService.set(cacheHash, responseBody, cacheSettings.cacheTtlSeconds, resolved.org_id).catch((err) =>
           console.error('Failed to set cache', err)
         );
       }

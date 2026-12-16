@@ -1,0 +1,57 @@
+# Multi-replica Cloud SaaS topology:
+#   - `web`: stateless Express API + LLM proxy (horizontally scalable: `--scale web=3`)
+#   - `worker`: dedicated BullMQ ingestion worker + distributed-locked cron schedulers (`--scale worker=2`)
+#
+# Run migrations as a one-off release step before rolling out:
+#   docker compose -f docker-compose.cloud.yml run --rm web npm run db:migrate:prod --workspace=@costwatcher/server
+
+x-common-env: &common-env
+  NODE_ENV: production
+  DEPLOYMENT_MODE: cloud
+  SIGNUP_MODE: ${SIGNUP_MODE:-open}
+  AUTO_MIGRATE: "false"
+  TRUST_PROXY: ${TRUST_PROXY:-1}
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+  DATABASE_READ_URL: ${DATABASE_READ_URL:-}
+  DATABASE_SSL: ${DATABASE_SSL:-true}
+  DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-20}
+  REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
+  FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL must be set}
+  ALLOW_PRIVATE_PROVIDER_URLS: "false"
+  ORG_PROXY_RPM_LIMIT: ${ORG_PROXY_RPM_LIMIT:-3000}
+  INGESTION_WORKER_CONCURRENCY: ${INGESTION_WORKER_CONCURRENCY:-15}
+  USAGE_RETENTION_DAYS: ${USAGE_RETENTION_DAYS:-90}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  ALERT_FROM_EMAIL: ${ALERT_FROM_EMAIL:-alerts@costwatcher.dev}
+
+services:
+  web:
+    image: ghcr.io/${COSTWATCHER_IMAGE:-lavn1sh/costwatcher}:${COSTWATCHER_TAG:-latest}
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      <<: *common-env
+      RUN_WORKERS: "false"
+      RUN_CRON_JOBS: "false"
+      PORT: 3000
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    image: ghcr.io/${COSTWATCHER_IMAGE:-lavn1sh/costwatcher}:${COSTWATCHER_TAG:-latest}
+    command: ["node", "packages/server/dist/worker.js"]
+    environment:
+      <<: *common-env
+      RUN_CRON_JOBS: "true"
+    restart: unless-stopped

@@ -9,6 +9,7 @@ import { initIngestionWorker, closeIngestionQueue } from './jobs/queue';
 import { RealtimeService } from './services/realtime.service';
 import { db } from './db/client';
 import { logger } from './utils/logger';
+import { getDeploymentMode, shouldRunCronJobs, shouldRunWorkers } from './config/runtime';
 
 const port = process.env.PORT || 3000;
 
@@ -23,20 +24,30 @@ process.on('unhandledRejection', (reason, promise) => {
 
 const app = createApp();
 
-// Start background jobs & BullMQ ingestion worker
-const stopJobs = [
-  startAnomalyDetector(),
-  startBudgetMonitor(),
-  startPolicyEngine(),
-  startEfficiencyRecommender(),
-  startRollupReconciler(),
-  startWeeklyDigest(),
-  startRetentionPruner(),
-];
-initIngestionWorker();
+const runCrons = shouldRunCronJobs();
+const runWorkers = shouldRunWorkers();
+
+const stopJobs = runCrons
+  ? [
+      startAnomalyDetector(),
+      startBudgetMonitor(),
+      startPolicyEngine(),
+      startEfficiencyRecommender(),
+      startRollupReconciler(),
+      startWeeklyDigest(),
+      startRetentionPruner(),
+    ]
+  : [];
+
+if (runWorkers) {
+  initIngestionWorker();
+}
 
 const server = app.listen(port, () => {
-  logger.info(`CostWatcher server running on port ${port}`);
+  logger.info(
+    { port, deploymentMode: getDeploymentMode(), runWorkers, runCrons },
+    `CostWatcher server running on port ${port}`
+  );
 });
 
 let isShuttingDown = false;
